@@ -1,0 +1,278 @@
+name: Build NOIR POP IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate minimalist luxury AppIcon (1024x1024)
+        run: |
+          python3 - <<'PY'
+          import json
+          import math
+          import os
+          import struct
+          import zlib
+
+          SIZE = 1024
+          CX = (SIZE - 1) * 0.5
+          CY = (SIZE - 1) * 0.5
+
+          assets_dir = os.path.join("NoirPop", "Resources", "Assets.xcassets")
+          iconset_dir = os.path.join(assets_dir, "AppIcon.appiconset")
+          os.makedirs(iconset_dir, exist_ok=True)
+
+          def clamp(v, lo=0.0, hi=1.0):
+              if v < lo:
+                  return lo
+              if v > hi:
+                  return hi
+              return v
+
+          def smoothstep(edge0, edge1, x):
+              t = clamp((x - edge0) / (edge1 - edge0))
+              return t * t * (3.0 - 2.0 * t)
+
+          def gold_color(dx, dy):
+              # Diagonal brushed champagne-gold metallic gradient
+              t = clamp((dx + dy) / 760.0 * 0.5 + 0.5)
+              sheen = 0.5 + 0.5 * math.cos((dx - dy) * 0.011 + 0.35)
+              k = clamp(t * 0.78 + (1.0 - sheen) * 0.22)
+              if k < 0.45:
+                  u = k / 0.45
+                  r = 250.0 + (222.0 - 250.0) * u
+                  g = 232.0 + (190.0 - 232.0) * u
+                  b = 182.0 + (118.0 - 182.0) * u
+              else:
+                  u = (k - 0.45) / 0.55
+                  r = 222.0 + (152.0 - 222.0) * u
+                  g = 190.0 + (118.0 - 190.0) * u
+                  b = 118.0 + (56.0 - 118.0) * u
+              return r, g, b
+
+          def blend(br, bg, bb, fr, fg, fb, alpha):
+              if alpha <= 0.0:
+                  return br, bg, bb
+              if alpha >= 1.0:
+                  return fr, fg, fb
+              inv = 1.0 - alpha
+              return br * inv + fr * alpha, bg * inv + fg * alpha, bb * inv + fb * alpha
+
+          rows = []
+          aa = 1.8
+          inv_glow_denom = 1.0 / (2.0 * 310.0 * 310.0)
+          inv_vig_denom = 1.0 / (724.0 * 724.0)
+
+          for y in range(SIZE):
+              dy = y - CY
+              ay = abs(dy)
+              dy2 = dy * dy
+              row = bytearray(1 + SIZE * 3)
+              row[0] = 0  # PNG filter type None
+              idx = 1
+
+              for x in range(SIZE):
+                  dx = x - CX
+                  ax = abs(dx)
+                  d = ax + ay
+                  r2 = dx * dx + dy2
+
+                  # 1. Deep matte obsidian background with subtle warm center glow
+                  glow = math.exp(-r2 * inv_glow_denom)
+                  vig = clamp(r2 * inv_vig_denom)
+                  r = 10.5 + 22.0 * glow - 3.5 * vig
+                  g = 10.5 + 19.5 * glow - 3.5 * vig
+                  b = 12.5 + 17.5 * glow - 4.0 * vig
+
+                  # 2. Outer champagne-gold hairline diamond (d = 388)
+                  outer_ring = 1.0 - smoothstep(2.6, 2.6 + aa, abs(d - 388.0))
+                  if outer_ring > 0.0:
+                      gr, gg, gb = gold_color(dx, dy)
+                      r, g, b = blend(r, g, b, gr, gg, gb, outer_ring * 0.72)
+
+                  # 3. Main faceted obsidian diamond (d <= 300)
+                  main_fill = 1.0 - smoothstep(296.0 - aa, 296.0 + aa, d)
+                  if main_fill > 0.0:
+                      if dx <= 0.0 and dy <= 0.0:
+                          fr, fg, fb = 37.0, 35.0, 40.0
+                      elif dx > 0.0 and dy <= 0.0:
+                          fr, fg, fb = 24.0, 23.0, 27.0
+                      elif dx <= 0.0 and dy > 0.0:
+                          fr, fg, fb = 20.0, 19.5, 23.5
+                      else:
+                          fr, fg, fb = 13.0, 13.0, 16.0
+                      # Soft inner elevation toward center
+                      lift = clamp(1.0 - d / 320.0) * 10.0
+                      r, g, b = blend(r, g, b, fr + lift, fg + lift * 0.92, fb + lift * 0.85, main_fill)
+
+                      # Delicate golden facet ridge lines along cardinal axes
+                      if d > 168.0 and d < 289.0:
+                          axis_dist = ax if ax < ay else ay
+                          ridge = 1.0 - smoothstep(1.2, 1.2 + aa, axis_dist)
+                          if ridge > 0.0:
+                              gr, gg, gb = gold_color(dx, dy)
+                              r, g, b = blend(r, g, b, gr, gg, gb, ridge * 0.55 * main_fill)
+
+                  # 4. Sculpted champagne-gold bevel frame on main diamond (d = 296)
+                  main_bevel = 1.0 - smoothstep(7.5, 7.5 + aa, abs(d - 296.0))
+                  if main_bevel > 0.0:
+                      gr, gg, gb = gold_color(dx, dy)
+                      # Subtle bright specular crest along outer edge of bevel
+                      crest = 1.0 - smoothstep(1.5, 4.5, abs(d - 299.0))
+                      r, g, b = blend(
+                          r, g, b,
+                          min(255.0, gr + 22.0 * crest),
+                          min(255.0, gg + 18.0 * crest),
+                          min(255.0, gb + 12.0 * crest),
+                          main_bevel,
+                      )
+
+                  # 5. Inner floating gold ring (d = 178) & obsidian moat
+                  moat = 1.0 - smoothstep(178.0 - aa, 178.0 + aa, d)
+                  if moat > 0.0:
+                      r, g, b = blend(r, g, b, 11.0, 11.0, 13.5, moat * 0.92)
+
+                  inner_ring = 1.0 - smoothstep(2.8, 2.8 + aa, abs(d - 178.0))
+                  if inner_ring > 0.0:
+                      gr, gg, gb = gold_color(dx, dy)
+                      r, g, b = blend(r, g, b, gr, gg, gb, inner_ring * 0.85)
+
+                  # 6. Solitaire ivory/pearl-white faceted diamond (d <= 126)
+                  core_fill = 1.0 - smoothstep(126.0 - aa, 126.0 + aa, d)
+                  if core_fill > 0.0:
+                      if dx <= 0.0 and dy <= 0.0:
+                          wr, wg, wb = 251.0, 248.0, 240.0
+                      elif dx > 0.0 and dy <= 0.0:
+                          wr, wg, wb = 238.0, 232.0, 218.0
+                      elif dx <= 0.0 and dy > 0.0:
+                          wr, wg, wb = 228.0, 221.0, 205.0
+                      else:
+                          wr, wg, wb = 212.0, 203.0, 184.0
+                      r, g, b = blend(r, g, b, wr, wg, wb, core_fill)
+
+                  # Gold bezel framing pearl-white core
+                  core_bevel = 1.0 - smoothstep(4.2, 4.2 + aa, abs(d - 126.0))
+                  if core_bevel > 0.0:
+                      gr, gg, gb = gold_color(dx, dy)
+                      r, g, b = blend(r, g, b, gr, gg, gb, core_bevel)
+
+                  # 7. Center obsidian jewel inlay (d <= 36) with gold rim
+                  center_jewel = 1.0 - smoothstep(34.0 - aa, 34.0 + aa, d)
+                  if center_jewel > 0.0:
+                      r, g, b = blend(r, g, b, 13.0, 13.0, 16.0, center_jewel)
+
+                  center_rim = 1.0 - smoothstep(2.4, 2.4 + aa, abs(d - 34.0))
+                  if center_rim > 0.0:
+                      gr, gg, gb = gold_color(dx, dy)
+                      r, g, b = blend(r, g, b, gr, gg, gb, center_rim)
+
+                  # 8. Four cardinal micro-diamond studs at outer diamond tips (388px)
+                  if (ax < 36.0 and abs(ay - 388.0) < 36.0) or (ay < 36.0 and abs(ax - 388.0) < 36.0):
+                      d_stud = min(ax + abs(ay - 388.0), ay + abs(ax - 388.0))
+                      stud_gold = 1.0 - smoothstep(22.0 - aa, 22.0 + aa, d_stud)
+                      if stud_gold > 0.0:
+                          gr, gg, gb = gold_color(dx, dy)
+                          r, g, b = blend(r, g, b, gr, gg, gb, stud_gold)
+                      stud_white = 1.0 - smoothstep(10.0 - aa, 10.0 + aa, d_stud)
+                      if stud_white > 0.0:
+                          r, g, b = blend(r, g, b, 248.0, 244.0, 234.0, stud_white)
+
+                  row[idx] = int(clamp(r, 0.0, 255.0) + 0.5)
+                  row[idx + 1] = int(clamp(g, 0.0, 255.0) + 0.5)
+                  row[idx + 2] = int(clamp(b, 0.0, 255.0) + 0.5)
+                  idx += 3
+
+              rows.append(bytes(row))
+
+          def png_chunk(chunk_type, data):
+              crc = zlib.crc32(chunk_type)
+              crc = zlib.crc32(data, crc) & 0xFFFFFFFF
+              return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+          ihdr = struct.pack(">IIBBBBB", SIZE, SIZE, 8, 2, 0, 0, 0)  # 8-bit opaque RGB
+          idat = zlib.compress(b"".join(rows), level=6)
+          png_bytes = (
+              b"\x89PNG\r\n\x1a\n"
+              + png_chunk(b"IHDR", ihdr)
+              + png_chunk(b"IDAT", idat)
+              + png_chunk(b"IEND", b"")
+          )
+
+          icon_path = os.path.join(iconset_dir, "AppIcon.png")
+          with open(icon_path, "wb") as f:
+              f.write(png_bytes)
+
+          root_contents = {
+              "info": {
+                  "author": "xcode",
+                  "version": 1,
+              }
+          }
+          with open(os.path.join(assets_dir, "Contents.json"), "w", encoding="utf-8") as f:
+              json.dump(root_contents, f, indent=2)
+              f.write("\n")
+
+          appicon_contents = {
+              "images": [
+                  {
+                      "filename": "AppIcon.png",
+                      "idiom": "universal",
+                      "platform": "ios",
+                      "size": "1024x1024",
+                  }
+              ],
+              "info": {
+                  "author": "xcode",
+                  "version": 1,
+              },
+          }
+          with open(os.path.join(iconset_dir, "Contents.json"), "w", encoding="utf-8") as f:
+              json.dump(appicon_contents, f, indent=2)
+              f.write("\n")
+
+          print(f"Generated {icon_path} ({len(png_bytes)} bytes)")
+          PY
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release iOS app
+        run: |
+          xcodebuild build \
+            -project NoirPop.xcodeproj \
+            -scheme NoirPop \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package NoirPop.ipa
+        run: |
+          rm -rf Payload NoirPop.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/NoirPop.app Payload/NoirPop.app
+          zip -r -y NoirPop.ipa Payload
+          ls -lh NoirPop.ipa
+
+      - name: Upload NoirPop.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoirPop-IPA
+          path: NoirPop.ipa
+          if-no-files-found: error
