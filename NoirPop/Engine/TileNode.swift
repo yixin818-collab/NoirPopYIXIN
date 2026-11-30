@@ -13,6 +13,9 @@ final class TileNode: SKNode {
         static let hint = "noir.tile.hint"
         static let selection = "noir.tile.selection"
         static let movement = "noir.tile.movement"
+        static let jitter = "noir.tile.jitter"
+        static let ripple = "noir.tile.ripple"
+        static let jiggle = "noir.tile.jiggle"
     }
 
     let tileID: UUID
@@ -498,5 +501,263 @@ final class TileNode: SKNode {
             bodyNode.position = .zero
             bodyNode.setScale(isSelectedTile ? 1.03 : 1.0)
         }
+    }
+
+    // MARK: - Stage 2 High-Craft Tactile Physics (Strictly on `bodyNode`)
+
+    /// Rubber-band drag tug with `0.38` damping + gentle stretch along the drag axis.
+    func applyDragTug(dx: CGFloat, dy: CGFloat, maxDist: CGFloat) {
+        stopHintBounce()
+        bodyNode.removeAction(forKey: ActionKey.jelly)
+        bodyNode.removeAction(forKey: ActionKey.jiggle)
+
+        let clampedX = min(max(dx, -maxDist), maxDist)
+        let clampedY = min(max(dy, -maxDist), maxDist)
+        bodyNode.position = CGPoint(x: clampedX * 0.38, y: clampedY * 0.38)
+
+        let progress = min(1.0, hypot(clampedX, clampedY) / max(1.0, maxDist))
+        let isHorizontal = abs(clampedX) >= abs(clampedY)
+        let stretchDelta = 0.11 * progress
+        let squeezeDelta = 0.075 * progress
+        bodyNode.xScale = isHorizontal ? amplifiedScale(1.0 + stretchDelta) : amplifiedScale(1.0 - squeezeDelta)
+        bodyNode.yScale = isHorizontal ? amplifiedScale(1.0 - squeezeDelta) : amplifiedScale(1.0 + stretchDelta)
+    }
+
+    /// Subtle opposite-direction recoil & compression on the adjacent tile being nudged.
+    func applyPushedRecoil(dx: CGFloat, dy: CGFloat, maxDist: CGFloat) {
+        stopHintBounce()
+        bodyNode.removeAction(forKey: ActionKey.jelly)
+
+        let clampedX = min(max(dx, -maxDist), maxDist)
+        let clampedY = min(max(dy, -maxDist), maxDist)
+        bodyNode.position = CGPoint(x: -clampedX * 0.14, y: -clampedY * 0.14)
+
+        let progress = min(1.0, hypot(clampedX, clampedY) / max(1.0, maxDist))
+        let isHorizontal = abs(clampedX) >= abs(clampedY)
+        let squeeze = 0.085 * progress
+        let bulge = 0.055 * progress
+        bodyNode.xScale = isHorizontal ? amplifiedScale(1.0 - squeeze) : amplifiedScale(1.0 + bulge)
+        bodyNode.yScale = isHorizontal ? amplifiedScale(1.0 + bulge) : amplifiedScale(1.0 - squeeze)
+    }
+
+    /// High-frequency micro-tremor during dual-special / Hyper Nova drag electric preheat.
+    func setArcPreheatJitter(_ active: Bool) {
+        if active {
+            guard baseSprite.action(forKey: ActionKey.jitter) == nil else { return }
+            let j1 = SKAction.move(to: CGPoint(x: 1.8, y: -1.4), duration: 0.024)
+            let j2 = SKAction.move(to: CGPoint(x: -1.8, y: 1.5), duration: 0.024)
+            let j3 = SKAction.move(to: CGPoint(x: 1.4, y: 1.7), duration: 0.024)
+            let j4 = SKAction.move(to: CGPoint(x: -1.6, y: -1.6), duration: 0.024)
+            baseSprite.run(SKAction.repeatForever(SKAction.sequence([j1, j2, j3, j4])), withKey: ActionKey.jitter)
+        } else {
+            if baseSprite.action(forKey: ActionKey.jitter) != nil {
+                baseSprite.removeAction(forKey: ActionKey.jitter)
+                baseSprite.position = .zero
+            }
+        }
+    }
+
+    /// Smoothly springs `bodyNode` back to exact grid origin `.zero` & neutral scale.
+    func resetDragTug(animated: Bool) {
+        setArcPreheatJitter(false)
+        bodyNode.removeAction(forKey: ActionKey.jelly)
+        bodyNode.removeAction(forKey: ActionKey.movement)
+
+        let restScale: CGFloat = isSelectedTile ? 1.03 : 1.0
+        if animated {
+            let returnPos = SKAction.move(to: .zero, duration: 0.11)
+            returnPos.timingMode = .easeOut
+            let bounceScale = SKAction.sequence([
+                SKAction.scale(to: amplifiedScale(1.05), duration: 0.06),
+                SKAction.scale(to: restScale, duration: 0.07)
+            ])
+            bounceScale.timingMode = .easeOut
+            bodyNode.run(SKAction.group([returnPos, bounceScale, SKAction.rotate(toAngle: 0.0, duration: 0.10)]), withKey: ActionKey.jelly)
+        } else {
+            bodyNode.position = .zero
+            bodyNode.zRotation = 0.0
+            bodyNode.setScale(restScale)
+        }
+    }
+
+    /// 50ms "Inhale & Pop": inflates `bodyNode` to 1.18x with bright white highlight flash, then bursts cleanly.
+    func playInhalePopClear(onPopBurst: @escaping () -> Void) {
+        stopHintBounce()
+        setArcPreheatJitter(false)
+        bodyNode.removeAction(forKey: ActionKey.jelly)
+
+        baseSprite.color = .white
+        let flashUp = SKAction.colorize(withColorBlendFactor: 0.72, duration: 0.05)
+        baseSprite.run(flashUp)
+
+        let inhale = SKAction.scale(to: amplifiedScale(1.18), duration: 0.05)
+        inhale.timingMode = .easeOut
+
+        let burst = SKAction.group([
+            SKAction.scale(to: 0.14, duration: 0.06),
+            SKAction.fadeAlpha(to: 0.0, duration: 0.06)
+        ])
+        burst.timingMode = .easeIn
+
+        bodyNode.run(
+            SKAction.sequence([
+                inhale,
+                SKAction.run(onPopBurst),
+                burst,
+                SKAction.run { [weak self] in
+                    self?.removeFromParent()
+                }
+            ]),
+            withKey: ActionKey.jelly
+        )
+    }
+
+    /// Magnetic convergence flight (`0.11s` ease-in) toward a newly forged special's anchor position.
+    func playMagneticConverge(to targetPoint: CGPoint, completion: @escaping () -> Void) {
+        stopHintBounce()
+        setArcPreheatJitter(false)
+        bodyNode.removeAction(forKey: ActionKey.jelly)
+        zPosition = 36
+
+        let dx = targetPoint.x - position.x
+        let dy = targetPoint.y - position.y
+        let isHorizontal = abs(dx) >= abs(dy)
+
+        let fly = SKAction.move(to: targetPoint, duration: 0.11)
+        fly.timingMode = .easeIn
+
+        let stretchFade = SKAction.group([
+            SKAction.scaleX(to: isHorizontal ? 1.24 : 0.62, duration: 0.09),
+            SKAction.scaleY(to: isHorizontal ? 0.62 : 1.24, duration: 0.09),
+            SKAction.sequence([
+                SKAction.wait(forDuration: 0.055),
+                SKAction.fadeAlpha(to: 0.0, duration: 0.055)
+            ])
+        ])
+        bodyNode.run(stretchFade, withKey: ActionKey.jelly)
+
+        run(SKAction.sequence([
+            fly,
+            SKAction.run(completion),
+            SKAction.removeFromParent()
+        ]))
+    }
+
+    /// Exaggerated elastic swell-rebound birth when magnetic fusion forges a new special.
+    func playMagneticFusionBirth() {
+        bodyNode.removeAction(forKey: ActionKey.jelly)
+        bodyNode.setScale(0.22)
+        baseSprite.color = .white
+        baseSprite.colorBlendFactor = 0.78
+        baseSprite.run(SKAction.colorize(withColorBlendFactor: 0.0, duration: 0.18))
+
+        let swell = SKAction.scale(to: amplifiedScale(1.32), duration: 0.11)
+        swell.timingMode = .easeOut
+        let recoil = SKAction.scale(to: amplifiedScale(0.92), duration: 0.075)
+        recoil.timingMode = .easeInEaseOut
+        let settle = SKAction.scale(to: 1.0, duration: 0.065)
+        settle.timingMode = .easeOut
+
+        bodyNode.run(SKAction.sequence([swell, recoil, settle]), withKey: ActionKey.jelly)
+    }
+
+    /// "Stacking Weight Transfer" (~7% squash) when a falling jelly lands directly on top of this surviving tile.
+    func playStackedWeightSquash() {
+        // Skip if already running a stronger jelly animation (like its own landing)
+        guard bodyNode.action(forKey: ActionKey.jelly) == nil else { return }
+
+        let compress = SKAction.group([
+            SKAction.scaleX(to: amplifiedScale(1.07), duration: 0.042),
+            SKAction.scaleY(to: amplifiedScale(0.93), duration: 0.042)
+        ])
+        compress.timingMode = .easeOut
+
+        let rebound = SKAction.group([
+            SKAction.scaleX(to: amplifiedScale(0.98), duration: 0.055),
+            SKAction.scaleY(to: amplifiedScale(1.03), duration: 0.055)
+        ])
+        rebound.timingMode = .easeInEaseOut
+
+        let settle = SKAction.group([
+            SKAction.scaleX(to: 1.0, duration: 0.05),
+            SKAction.scaleY(to: 1.0, duration: 0.05)
+        ])
+        settle.timingMode = .easeOut
+
+        bodyNode.run(SKAction.sequence([compress, rebound, settle]), withKey: ActionKey.jelly)
+    }
+
+    /// Neighbor shockwave ripple: radial outward micro-push + damped `zRotation` sway returning strictly to `.zero`.
+    func playRipplePush(from blastCenter: CGPoint, tileCenter: CGPoint, strength: CGFloat) {
+        let vx = tileCenter.x - blastCenter.x
+        let vy = tileCenter.y - blastCenter.y
+        let len = hypot(vx, vy)
+        guard len > 0.1 else { return }
+
+        let ux = vx / len
+        let uy = vy / len
+        let pushDist = min(7.5, 4.4 * strength * (0.65 + 0.35 * elasticity))
+        let pushPt = CGPoint(x: ux * pushDist, y: uy * pushDist)
+        let recoilPt = CGPoint(x: -ux * pushDist * 0.25, y: -uy * pushDist * 0.25)
+        let tiltSign: CGFloat = (ux >= 0 ? -1.0 : 1.0)
+        let angle = tiltSign * min(0.11, 0.075 * strength * elasticity)
+
+        bodyNode.removeAction(forKey: ActionKey.ripple)
+        let pushOut = SKAction.group([
+            SKAction.move(to: pushPt, duration: 0.065),
+            SKAction.rotate(toAngle: angle, duration: 0.065)
+        ])
+        pushOut.timingMode = .easeOut
+
+        let swingBack = SKAction.group([
+            SKAction.move(to: recoilPt, duration: 0.085),
+            SKAction.rotate(toAngle: -angle * 0.42, duration: 0.085)
+        ])
+        swingBack.timingMode = .easeInEaseOut
+
+        let settle = SKAction.group([
+            SKAction.move(to: .zero, duration: 0.08),
+            SKAction.rotate(toAngle: 0.0, duration: 0.08)
+        ])
+        settle.timingMode = .easeOut
+
+        bodyNode.run(SKAction.sequence([pushOut, swingBack, settle]), withKey: ActionKey.ripple)
+    }
+
+    /// Gentle damped jelly wobble driven by 20Hz CoreMotion accelerometer shakes (strictly on `bodyNode`).
+    func applyMotionJiggle(dx: CGFloat, dy: CGFloat) {
+        guard bodyNode.action(forKey: ActionKey.jelly) == nil,
+              bodyNode.action(forKey: ActionKey.ripple) == nil else { return }
+
+        let swayX = min(max(dx * 3.0 * elasticity, -4.0), 4.0)
+        let swayY = min(max(dy * 2.4 * elasticity, -3.2), 3.2)
+        let tilt = min(max(-dx * 0.095 * elasticity, -0.12), 0.12)
+
+        bodyNode.removeAction(forKey: ActionKey.jiggle)
+        let lean = SKAction.group([
+            SKAction.move(to: CGPoint(x: swayX, y: swayY), duration: 0.07),
+            SKAction.rotate(toAngle: tilt, duration: 0.07),
+            SKAction.scaleX(to: amplifiedScale(1.04), duration: 0.07),
+            SKAction.scaleY(to: amplifiedScale(0.96), duration: 0.07)
+        ])
+        lean.timingMode = .easeOut
+
+        let counter = SKAction.group([
+            SKAction.move(to: CGPoint(x: -swayX * 0.32, y: -swayY * 0.32), duration: 0.09),
+            SKAction.rotate(toAngle: -tilt * 0.35, duration: 0.09),
+            SKAction.scaleX(to: amplifiedScale(0.98), duration: 0.09),
+            SKAction.scaleY(to: amplifiedScale(1.02), duration: 0.09)
+        ])
+        counter.timingMode = .easeInEaseOut
+
+        let restScale: CGFloat = isSelectedTile ? 1.03 : 1.0
+        let settle = SKAction.group([
+            SKAction.move(to: .zero, duration: 0.09),
+            SKAction.rotate(toAngle: 0.0, duration: 0.09),
+            SKAction.scale(to: restScale, duration: 0.09)
+        ])
+        settle.timingMode = .easeOut
+
+        bodyNode.run(SKAction.sequence([lean, counter, settle]), withKey: ActionKey.jiggle)
     }
 }

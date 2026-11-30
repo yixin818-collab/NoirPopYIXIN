@@ -14,6 +14,7 @@ final class TextureFactory {
     private let renderScale: CGFloat = 3.0
 
     private var tileTextures: [TileColor: SKTexture] = [:]
+    private var jellyDropletTextures: [TileColor: SKTexture] = [:]
 
     let stripedHOverlay: SKTexture
     let stripedVOverlay: SKTexture
@@ -37,12 +38,18 @@ final class TextureFactory {
     let sparkBarGoldTexture: SKTexture
     let rainbowSparkTextures: [SKTexture]
     let softGlowTexture: SKTexture
+    let cellJuiceGlowTexture: SKTexture
 
     private init() {
         for color in TileColor.allCases {
             tileTextures[color] = TextureFactory.renderJellyTexture(
                 color: color,
                 size: tilePointSize,
+                scale: renderScale
+            )
+            jellyDropletTextures[color] = TextureFactory.renderJellyDroplet(
+                color: color,
+                size: CGSize(width: 12, height: 12),
                 scale: renderScale
             )
         }
@@ -153,6 +160,10 @@ final class TextureFactory {
             size: CGSize(width: 96, height: 96),
             scale: renderScale
         )
+        cellJuiceGlowTexture = TextureFactory.renderCellJuiceGlow(
+            size: tilePointSize,
+            scale: renderScale
+        )
     }
 
     func texture(for color: TileColor) -> SKTexture {
@@ -163,6 +174,14 @@ final class TextureFactory {
         )
     }
 
+    func jellyDropletTexture(for color: TileColor) -> SKTexture {
+        return jellyDropletTextures[color] ?? sparkDiamondWhiteTexture
+    }
+
+    func jellyTintColor(for color: TileColor) -> UIColor {
+        return TextureFactory.palette(for: color).top
+    }
+
     func foilTexture(for foil: CellFoil) -> SKTexture? {
         switch foil {
         case .none:
@@ -171,6 +190,51 @@ final class TextureFactory {
             return singleGoldFoilTexture
         case .doubleGold:
             return doubleGoldFoilTexture
+        }
+    }
+
+    private static func renderJellyDroplet(color: TileColor, size: CGSize, scale: CGFloat) -> SKTexture {
+        let pal = palette(for: color)
+        return makeTexture(size: size, scale: scale) { cg, rect in
+            let beadRect = rect.insetBy(dx: 1.2, dy: 1.2)
+            let path = UIBezierPath(ovalIn: beadRect)
+            cg.saveGState()
+            path.addClip()
+            drawRadialGradient(
+                in: cg,
+                colors: [
+                    UIColor.white.withAlphaComponent(0.92),
+                    pal.top.withAlphaComponent(0.92),
+                    pal.bottom.withAlphaComponent(0.85)
+                ],
+                locations: [0.0, 0.45, 1.0],
+                center: CGPoint(x: beadRect.midX - 1.4, y: beadRect.midY - 1.4),
+                startRadius: 0.4,
+                endRadius: beadRect.width * 0.65
+            )
+            cg.restoreGState()
+        }
+    }
+
+    private static func renderCellJuiceGlow(size: CGSize, scale: CGFloat) -> SKTexture {
+        return makeTexture(size: size, scale: scale) { cg, rect in
+            let insetRect = rect.insetBy(dx: 2.0, dy: 2.0)
+            let path = UIBezierPath(roundedRect: insetRect, cornerRadius: 10.0)
+            cg.saveGState()
+            path.addClip()
+            drawRadialGradient(
+                in: cg,
+                colors: [
+                    UIColor.white.withAlphaComponent(0.95),
+                    UIColor.white.withAlphaComponent(0.45),
+                    UIColor.white.withAlphaComponent(0.0)
+                ],
+                locations: [0.0, 0.58, 1.0],
+                center: CGPoint(x: rect.midX, y: rect.midY),
+                startRadius: 2.0,
+                endRadius: rect.width * 0.58
+            )
+            cg.restoreGState()
         }
     }
 

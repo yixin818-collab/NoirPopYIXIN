@@ -24,9 +24,9 @@ struct TrainerOverlayView: View {
                     HStack(spacing: 8) {
                         Text("⚡")
                             .font(.system(size: 14))
-                        Text("NOIR TRAINER")
-                            .font(.system(size: 14, weight: .medium, design: .serif))
-                            .tracking(4)
+                        Text("钟奕欣无敌上帝手册")
+                            .font(.system(size: 14, weight: .semibold, design: .serif))
+                            .tracking(2.2)
                             .foregroundStyle(NoirTheme.rainbowGradient)
                     }
 

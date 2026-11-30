@@ -927,7 +927,10 @@ final class BoardModel {
                !usedAnchors.contains(anchor) {
                 usedAnchors.insert(anchor)
                 let forgedTile = Tile(color: group.color, special: group.spawnedSpecial)
-                spawnedSpecials.append(SpawnedSpecial(position: anchor, tile: forgedTile))
+                let sources = group.positions.filter { $0 != anchor }
+                spawnedSpecials.append(
+                    SpawnedSpecial(position: anchor, tile: forgedTile, sourcePositions: sources)
+                )
             }
         }
 

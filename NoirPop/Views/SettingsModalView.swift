@@ -12,6 +12,7 @@ struct SettingsModalView: View {
     @State private var isSoundEnabled: Bool = SoundSynthEngine.shared.isEnabled
     @State private var isHapticEnabled: Bool = HapticManager.shared.isEnabled
     @State private var selectedIntensity: HapticIntensity = HapticManager.shared.intensity
+    @State private var isMotionJiggleEnabled: Bool = MotionJiggleController.isEnabled
     @State private var showUnlockNotice: Bool = false
 
     var body: some View {
@@ -146,13 +147,38 @@ struct SettingsModalView: View {
                     .opacity(isHapticEnabled ? 1.0 : 0.55)
                 }
 
+                // CoreMotion "Shake Jelly" Toggle Row (default ON, persisted)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("摇晃果冻")
+                            .font(.system(size: 13, weight: .regular))
+                            .tracking(1.5)
+                            .foregroundColor(NoirTheme.ivoryWhite)
+                        Text("轻摇手机触发果冻阻尼晃动与轻触感")
+                            .font(.system(size: 10, weight: .light))
+                            .foregroundColor(NoirTheme.mutedSlate)
+                    }
+
+                    Spacer()
+
+                    Toggle("", isOn: $isMotionJiggleEnabled)
+                        .labelsHidden()
+                        .tint(NoirTheme.champagneGold)
+                        .onChange(of: isMotionJiggleEnabled) { enabled in
+                            MotionJiggleController.isEnabled = enabled
+                            if enabled {
+                                HapticManager.shared.playMotionJiggle()
+                            }
+                        }
+                }
+
                 // Hidden Trainer Floating Button Visibility Toggle (appears once unlocked)
                 if trainer.isUnlocked {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("⚡ 内置修改器入口")
+                            Text("⚡ 钟奕欣无敌上帝手册")
                                 .font(.system(size: 13, weight: .regular))
-                                .tracking(1.2)
+                                .tracking(1.0)
                                 .foregroundStyle(NoirTheme.rainbowGradient)
                             Text("局内右上角显示 ⚡ 悬浮按钮")
                                 .font(.system(size: 10, weight: .light))
@@ -219,9 +245,9 @@ struct SettingsModalView: View {
                 }
 
                 if showUnlockNotice {
-                    Text("⚡ 隐藏修改器已解锁")
+                    Text("⚡ 钟奕欣无敌上帝手册已解锁")
                         .font(.system(size: 11, weight: .medium))
-                        .tracking(1.5)
+                        .tracking(1.2)
                         .foregroundStyle(NoirTheme.rainbowGradient)
                         .transition(.opacity)
                 }

@@ -26,6 +26,9 @@ final class SoundSynthEngine {
     // Pre-synthesized PCM buffers (never generated on main thread during gameplay)
     private var selectBuffer: AVAudioPCMBuffer?
     private var swapBuffer: AVAudioPCMBuffer?
+    private var snapBuffer: AVAudioPCMBuffer?
+    private var fusionBuffer: AVAudioPCMBuffer?
+    private var preheatSparkBuffer: AVAudioPCMBuffer?
     private var invalidBuffer: AVAudioPCMBuffer?
     private var landBuffer: AVAudioPCMBuffer?
     private var foilCrackBuffer: AVAudioPCMBuffer?
@@ -38,11 +41,12 @@ final class SoundSynthEngine {
     private var shuffleBuffer: AVAudioPCMBuffer?
     private var comboBuffers: [AVAudioPCMBuffer] = []
 
-    // Throttling timestamps to keep audio crystal clear alongside haptics
-    private var lastLandTime: CFTimeInterval = 0
-    private var lastFoilTime: CFTimeInterval = 0
+    // Per-channel anti-clipping throttle (minimum 30ms spacing) to guarantee zero audio popping under 3-color frenzy / Hyper Nova
+    private var lastPlayByChannel: [String: CFTimeInterval] = [:]
+    private let minChannelInterval: CFTimeInterval = 0.030
     private let landCooldown: CFTimeInterval = 0.080
     private let foilCooldown: CFTimeInterval = 0.045
+    private let preheatCooldown: CFTimeInterval = 0.095
 
     var isEnabled: Bool {
         didSet {
@@ -97,7 +101,8 @@ final class SoundSynthEngine {
             engine.connect(node, to: engine.mainMixerNode, format: audioFormat)
             players.append(node)
         }
-        engine.mainMixerNode.outputVolume = 0.90
+        // Conservative polyphony headroom to prevent hardware limiter pumping during dense cascades
+        engine.mainMixerNode.outputVolume = 0.82
         engine.prepare()
     }
 
@@ -153,10 +158,17 @@ final class SoundSynthEngine {
         }
     }
 
-    // MARK: - Round-Robin Playback
+    // MARK: - Round-Robin Playback with 30ms Anti-Clipping Throttle
 
-    private func play(_ buffer: AVAudioPCMBuffer?) {
+    private func play(_ buffer: AVAudioPCMBuffer?, channel: String, cooldown: CFTimeInterval? = nil) {
         guard isEnabled, let buffer = buffer, !players.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        let requiredGap = max(minChannelInterval, cooldown ?? minChannelInterval)
+        if let last = lastPlayByChannel[channel], now - last < requiredGap {
+            return
+        }
+        lastPlayByChannel[channel] = now
+
         if !engine.isRunning {
             ensureEngineRunning()
         }
@@ -174,53 +186,62 @@ final class SoundSynthEngine {
     // MARK: - Public Sound Triggers
 
     func playSelect() {
-        play(selectBuffer)
+        play(selectBuffer, channel: "select")
     }
 
     func playSwap() {
-        play(swapBuffer)
+        play(swapBuffer, channel: "swap")
+    }
+
+    /// Crisp mechanical detent click when dragging across the 22pt swap threshold.
+    func playSnap() {
+        play(snapBuffer, channel: "snap")
+    }
+
+    /// Magnetic convergence suction sweep + crystalline chime when forging a special.
+    func playMagneticFusion() {
+        play(fusionBuffer, channel: "fusion", cooldown: 0.055)
+    }
+
+    /// Soft high-frequency electric shimmer while pulling two specials together.
+    func playElectricPreheat() {
+        play(preheatSparkBuffer, channel: "preheat", cooldown: preheatCooldown)
     }
 
     func playInvalid() {
-        play(invalidBuffer)
+        play(invalidBuffer, channel: "invalid")
     }
 
-    /// Plays ascending pentatonic glass-marimba tone (C5, D5, E5, G5, A5, C6, D6, E6).
+    /// Plays ascending pentatonic electronic Synth Pluck + Shimmer tone (C5..E6).
     func playComboPop(comboIndex: Int) {
         guard !comboBuffers.isEmpty else { return }
         let idx = min(max(comboIndex - 1, 0), comboBuffers.count - 1)
-        play(comboBuffers[idx])
+        play(comboBuffers[idx], channel: "combo")
     }
 
     func playTileLand() {
-        let now = CACurrentMediaTime()
-        guard now - lastLandTime >= landCooldown else { return }
-        lastLandTime = now
-        play(landBuffer)
+        play(landBuffer, channel: "land", cooldown: landCooldown)
     }
 
     func playFoilCrack(shattered: Bool) {
-        let now = CACurrentMediaTime()
-        guard now - lastFoilTime >= foilCooldown else { return }
-        lastFoilTime = now
-        play(shattered ? foilShatterBuffer : foilCrackBuffer)
+        play(shattered ? foilShatterBuffer : foilCrackBuffer, channel: "foil", cooldown: foilCooldown)
     }
 
     func playLaserBeam() {
-        play(laserBuffer)
+        play(laserBuffer, channel: "laser")
     }
 
     func playBombExplosion(heavy: Bool = false) {
-        play(heavy ? heavyBombBuffer : bombBuffer)
+        play(heavy ? heavyBombBuffer : bombBuffer, channel: "bomb")
     }
 
     func playMagicCombo(isUltimate: Bool = false) {
-        play(isUltimate ? ultimateComboBuffer : magicComboBuffer)
+        play(isUltimate ? ultimateComboBuffer : magicComboBuffer, channel: "magic")
     }
 
     func playHyperNova() {
-        play(ultimateComboBuffer)
-        play(heavyBombBuffer)
+        play(ultimateComboBuffer, channel: "magic")
+        play(heavyBombBuffer, channel: "bomb")
     }
 
     func playDetonation(_ kind: DetonationEvent.Kind) {
@@ -244,7 +265,7 @@ final class SoundSynthEngine {
     }
 
     func playShuffle() {
-        play(shuffleBuffer)
+        play(shuffleBuffer, channel: "shuffle")
     }
 
     // MARK: - Startup PCM Buffer Pre-Synthesis
@@ -252,6 +273,9 @@ final class SoundSynthEngine {
     private func prebuildAllBuffers() {
         selectBuffer = makeCeramicSelectBuffer()
         swapBuffer = makeCeramicSwapBuffer()
+        snapBuffer = makeThresholdSnapBuffer()
+        fusionBuffer = makeMagneticFusionBuffer()
+        preheatSparkBuffer = makeElectricPreheatBuffer()
         invalidBuffer = makeInvalidKnockBuffer()
         landBuffer = makeSoftLandBuffer()
         foilCrackBuffer = makeFoilChimeBuffer(shattered: false)
@@ -269,7 +293,7 @@ final class SoundSynthEngine {
             880.00, 1046.50, 1174.66, 1318.51
         ]
         comboBuffers = pentatonicHz.enumerated().compactMap { idx, freq in
-            makeGlassMarimbaBuffer(frequency: freq, shimmerLevel: Double(idx) * 0.035)
+            makeGlassMarimbaBuffer(frequency: freq, shimmerLevel: Double(idx) * 0.042)
         }
     }
 
@@ -296,8 +320,8 @@ final class SoundSynthEngine {
                 sample *= Double(remaining) / Double(max(1, fadeOutSamples))
             }
 
-            // Soft limiter preventing any clipping distortion
-            let clamped = tanh(sample) * 0.85
+            // Soft limiter preventing any clipping distortion even under full-board Hyper Nova polyphony
+            let clamped = tanh(sample) * 0.80
             channel[i] = Float(clamped)
         }
         return buffer
@@ -328,6 +352,53 @@ final class SoundSynthEngine {
         }
     }
 
+    /// Ultra-crisp mechanical detent click for 22pt drag threshold Snap.
+    private func makeThresholdSnapBuffer() -> AVAudioPCMBuffer? {
+        let twoPi = 2.0 * Double.pi
+        return buildBuffer(duration: 0.032) { t in
+            let clickCore = sin(twoPi * 2100.0 * t) * exp(-t * 175.0) * 0.34
+            let airSnap = sin(twoPi * 4800.0 * t) * exp(-t * 260.0) * 0.18
+            return clickCore + airSnap
+        }
+    }
+
+    /// Upward magnetic convergence suction sweep + sparkling crystalline chime arrival.
+    private func makeMagneticFusionBuffer() -> AVAudioPCMBuffer? {
+        let twoPi = 2.0 * Double.pi
+        return buildBuffer(duration: 0.21) { t in
+            var sample = 0.0
+            if t < 0.115 {
+                let ramp = min(1.0, t / 0.10)
+                let f0 = 360.0
+                let f1 = 1280.0
+                let sweepPhase = twoPi * (f0 * t + 0.5 * ((f1 - f0) / 0.11) * t * t)
+                let tailCut = exp(-max(0.0, t - 0.10) * 80.0)
+                sample += (sin(sweepPhase) * 0.28 + sin(sweepPhase * 1.5) * 0.10) * ramp * tailCut
+            }
+            if t >= 0.10 {
+                let dt = t - 0.10
+                let ping1 = sin(twoPi * 1567.98 * dt) * exp(-dt * 26.0) * 0.34
+                let ping2 = sin(twoPi * 3135.96 * dt) * exp(-dt * 42.0) * 0.16
+                let sparkle = sin(twoPi * 2349.32 * dt) * exp(-dt * 34.0) * 0.12
+                sample += ping1 + ping2 + sparkle
+            }
+            return sample
+        }
+    }
+
+    /// Soft high-frequency electric shimmer crackle for dual-special drag preheat.
+    private func makeElectricPreheatBuffer() -> AVAudioPCMBuffer? {
+        let twoPi = 2.0 * Double.pi
+        return buildBuffer(duration: 0.09) { t in
+            let flutter = 0.55 + 0.45 * sin(twoPi * 42.0 * t)
+            let arc1 = sin(twoPi * 1980.0 * t) * 0.14
+            let arc2 = sin(twoPi * 2970.0 * t) * 0.11
+            let arc3 = sin(twoPi * 4420.0 * t) * 0.08
+            let env = sin(Double.pi * min(1.0, t / 0.09))
+            return (arc1 + arc2 + arc3) * flutter * env
+        }
+    }
+
     /// Muted low obsidian double-knock for invalid bounce.
     private func makeInvalidKnockBuffer() -> AVAudioPCMBuffer? {
         let twoPi = 2.0 * Double.pi
@@ -353,16 +424,21 @@ final class SoundSynthEngine {
         }
     }
 
-    /// Clear glass-marimba pentatonic tone for match clears & combos.
+    /// Electronic Synth Pluck + high-frequency Shimmer pentatonic tone for match clears & escalating combos.
     private func makeGlassMarimbaBuffer(frequency f: Double, shimmerLevel: Double) -> AVAudioPCMBuffer? {
         let twoPi = 2.0 * Double.pi
-        return buildBuffer(duration: 0.25) { t in
-            let fundamental = sin(twoPi * f * t) * exp(-t * 14.5) * 0.46
-            let second = sin(twoPi * (f * 2.0) * t) * exp(-t * 26.0) * 0.14
-            // Classic marimba / crystal bar overtone near 3.98x fundamental
-            let crystal = sin(twoPi * (f * 3.98) * t) * exp(-t * 58.0) * (0.08 + shimmerLevel)
-            let fifthSpark = sin(twoPi * (f * 1.5) * t) * exp(-t * 22.0) * (shimmerLevel * 0.45)
-            return fundamental + second + crystal + fifthSpark
+        return buildBuffer(duration: 0.27) { t in
+            // Warm electronic pluck body with gentle harmonic detune chorus
+            let fundamental = sin(twoPi * f * t) * exp(-t * 13.5) * 0.40
+            let pluckHarmonic = sin(twoPi * (f * 2.0) * t) * exp(-t * 28.0) * 0.18
+            let thirdHarmonic = sin(twoPi * (f * 3.0) * t) * exp(-t * 48.0) * 0.09
+            // Fast synthetic pluck transient edge
+            let attackClick = sin(twoPi * (f * 4.0) * t) * exp(-t * 110.0) * 0.10
+            // High-frequency crystalline shimmer chorus intensifying with Combo index
+            let shimmerDetuneA = sin(twoPi * (f * 2.008) * t) * exp(-t * 18.0) * (0.05 + shimmerLevel * 0.48)
+            let shimmerFifth = sin(twoPi * (f * 1.503) * t) * exp(-t * 19.0) * (0.03 + shimmerLevel * 0.52)
+            let crystalAir = sin(twoPi * (f * 3.985) * t) * exp(-t * 44.0) * (0.07 + shimmerLevel * 0.65)
+            return fundamental + pluckHarmonic + thirdHarmonic + attackClick + shimmerDetuneA + shimmerFifth + crystalAir
         }
     }
 

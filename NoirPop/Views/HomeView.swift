@@ -225,9 +225,9 @@ struct HomeView: View {
                 VStack {
                     HStack(spacing: 8) {
                         Text("⚡")
-                        Text("内置修改器已解锁 · 局内右上角点击 ⚡ 开启")
+                        Text("钟奕欣无敌上帝手册已解锁 · 局内右上角点击 ⚡ 开启")
                             .font(.system(size: 11.5, weight: .medium))
-                            .tracking(1.2)
+                            .tracking(1.0)
                             .foregroundColor(NoirTheme.ivoryWhite)
                     }
                     .padding(.horizontal, 16)

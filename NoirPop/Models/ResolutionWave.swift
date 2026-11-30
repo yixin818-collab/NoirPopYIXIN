@@ -26,6 +26,14 @@ struct DetonationEvent: Equatable {
 struct SpawnedSpecial: Equatable {
     let position: GridPos
     let tile: Tile
+    /// Other tile positions in the same match that magnetically converge into `position`.
+    let sourcePositions: [GridPos]
+
+    init(position: GridPos, tile: Tile, sourcePositions: [GridPos] = []) {
+        self.position = position
+        self.tile = tile
+        self.sourcePositions = sourcePositions
+    }
 }
 
 /// Records gold foil layer decrement on a cleared cell.

@@ -1,3 +1,4 @@
+import QuartzCore
 import SpriteKit
 import UIKit
 
@@ -46,7 +47,8 @@ struct GameSceneCallbacks {
 }
 
 /// 120Hz SpriteKit scene driving NOIR POP v2.0 dark glass + translucent jelly visuals,
-/// dual gesture input (instant swipe + tap-to-swap), Trainer tools, wave choreography, VFX, and 4.5s idle hints.
+/// audiophile tactile drag physics, dual-special electric preheat, magnetic fusion,
+/// domino gravity, 200ms pre-input buffering, CoreMotion jiggle, and 4.5s idle hints.
 final class GameScene: SKScene {
 
     // MARK: - Hooks & Logic Model
@@ -57,6 +59,9 @@ final class GameScene: SKScene {
     var isInputLocked: Bool = false {
         didSet {
             if isInputLocked {
+                clearDragPreviewState(animated: false)
+                bufferedMove = nil
+                bufferTouchStartPos = nil
                 clearSelection(animated: false)
                 clearHint()
             }
@@ -88,9 +93,10 @@ final class GameScene: SKScene {
     private var boardRect: CGRect = .zero
     private var hasBuiltVisuals: Bool = false
 
-    // MARK: - Gesture & Interaction State
+    // MARK: - Gesture, Drag Preview, Electric Preheat & 200ms Pre-Input Buffer
 
     private let swipeTriggerThreshold: CGFloat = 22.0
+    private let preInputBufferWindow: CFTimeInterval = 0.200
     private let idleHintDelay: TimeInterval = 4.5
 
     private var isAnimating: Bool = false
@@ -98,6 +104,15 @@ final class GameScene: SKScene {
     private var touchStartPos: GridPos?
     private var touchStartPoint: CGPoint = .zero
     private var didTriggerSwipeFromDrag: Bool = false
+    private var dragPreviewTargetPos: GridPos?
+    private var didFireHalfwayChargeTick: Bool = false
+    private var preheatArcNode: SKShapeNode?
+
+    private var bufferedMove: (from: GridPos, to: GridPos, timestamp: CFTimeInterval)?
+    private var bufferTouchStartPos: GridPos?
+    private var bufferTouchStartPoint: CGPoint = .zero
+
+    private let motionController = MotionJiggleController()
 
     private var lastSceneTime: TimeInterval = 0
     private var lastInteractionTime: TimeInterval = 0
@@ -171,7 +186,18 @@ final class GameScene: SKScene {
         if size.width > 10 && size.height > 10 {
             layoutBoardAndRebuildIfNeeded()
         }
+
+        motionController.start { [weak self] dx, dy in
+            self?.handleMotionJiggle(dx: dx, dy: dy)
+        }
+
         notifyBoardStateUpdated()
+    }
+
+    override func willMove(from view: SKView) {
+        motionController.stop()
+        clearDragPreviewState(animated: false)
+        super.willMove(from: view)
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
@@ -183,6 +209,15 @@ final class GameScene: SKScene {
         }
     }
 
+    private func handleMotionJiggle(dx: CGFloat, dy: CGFloat) {
+        guard !isAnimating, !isInputLocked, touchStartPos == nil else { return }
+        for r in 0..<tileNodes.count {
+            for c in 0..<tileNodes[r].count {
+                tileNodes[r][c]?.applyMotionJiggle(dx: dx, dy: dy)
+            }
+        }
+    }
+
     // MARK: - Public Control API
 
     /// Resets the scene with a brand-new board (or preset `BoardModel`).
@@ -191,6 +226,9 @@ final class GameScene: SKScene {
         boardShakeNode.removeAllActions()
         boardShakeNode.position = .zero
         boardShakeNode.speed = 1.0
+        clearDragPreviewState(animated: false)
+        bufferedMove = nil
+        bufferTouchStartPos = nil
         vfxLayer.removeAllChildren()
 
         board = newBoard
@@ -353,10 +391,16 @@ final class GameScene: SKScene {
             if let node = tileNodes[pos.row][pos.col] {
                 tileNodes[pos.row][pos.col] = nil
                 tileNodesByID[node.tileID] = nil
-                spawnGeometricBurst(at: point(for: pos), count: 6, heavy: true)
-                node.playClearPop {}
+                let center = point(for: pos)
+                let color = node.tileColor
+                node.playInhalePopClear { [weak self] in
+                    self?.spawnJellyDroplets(at: center, color: color, count: 6)
+                    self?.spawnGlassCellGlow(at: center, color: color)
+                    self?.spawnGeometricBurst(at: center, count: 5, heavy: true)
+                }
             }
         }
+        applyNeighborShockwaveRipple(clearedPositions: wave.clearedPositions, isHeavy: true)
 
         for spawn in wave.spawnedSpecials {
             let node = TileNode(tile: spawn.tile, gridPos: spawn.position, tileSize: tileSize)
@@ -672,13 +716,24 @@ final class GameScene: SKScene {
         hintedPositions.removeAll()
     }
 
-    // MARK: - Dual Input Handling (Instant Swipe > 22pt + Tap-to-Swap)
+    // MARK: - Dual Input Handling (Rubber-Band Drag + Dual-Special Preheat + 200ms Pre-Input Buffer + Tap-to-Swap)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !isAnimating, !isInputLocked, let touch = touches.first else { return }
+        guard !isInputLocked, let touch = touches.first else { return }
         let location = touch.location(in: self)
+
+        // 200ms Pre-Input Buffer Queue: capture next swipe seamlessly while previous cascade wraps up.
+        if isAnimating {
+            if TrainerState.shared.paintMode == .off, let pos = gridPos(at: location) {
+                bufferTouchStartPos = pos
+                bufferTouchStartPoint = location
+            }
+            return
+        }
+
         lastInteractionTime = lastSceneTime
         clearHint()
+        clearDragPreviewState(animated: false)
 
         guard let pos = gridPos(at: location),
               let node = tileNodes[pos.row][pos.col] else {
@@ -697,6 +752,8 @@ final class GameScene: SKScene {
         touchStartPos = pos
         touchStartPoint = location
         didTriggerSwipeFromDrag = false
+        didFireHalfwayChargeTick = false
+        dragPreviewTargetPos = nil
 
         node.playPressDown()
         notifyTileSelected(pos)
@@ -731,41 +788,116 @@ final class GameScene: SKScene {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !isAnimating,
-              !isInputLocked,
+        guard !isInputLocked,
               TrainerState.shared.paintMode == .off,
-              !didTriggerSwipeFromDrag,
-              let startPos = touchStartPos,
               let touch = touches.first else { return }
 
         let current = touch.location(in: self)
-        let dx = current.x - touchStartPoint.x
-        let dy = current.y - touchStartPoint.y
 
-        guard hypot(dx, dy) >= swipeTriggerThreshold else { return }
+        // Pre-Input Buffer capture while board is finishing animation
+        if isAnimating {
+            guard let bStart = bufferTouchStartPos else { return }
+            let bdx = current.x - bufferTouchStartPoint.x
+            let bdy = current.y - bufferTouchStartPoint.y
+            guard hypot(bdx, bdy) >= swipeTriggerThreshold else { return }
 
-        let targetPos: GridPos
-        if abs(dx) >= abs(dy) {
-            targetPos = GridPos(row: startPos.row, col: startPos.col + (dx > 0 ? 1 : -1))
-        } else {
-            // SpriteKit y increases upward, while row 0 is top -> dy > 0 means row - 1.
-            targetPos = GridPos(row: startPos.row + (dy > 0 ? -1 : 1), col: startPos.col)
+            let bTarget = adjacentGridPos(from: bStart, dx: bdx, dy: bdy)
+            bufferTouchStartPos = nil
+            if bTarget.isValid(rows: board.rows, cols: board.cols) {
+                bufferedMove = (from: bStart, to: bTarget, timestamp: CACurrentMediaTime())
+            }
+            return
         }
 
+        guard !didTriggerSwipeFromDrag,
+              let startPos = touchStartPos,
+              let startNode = tileNodes[startPos.row][startPos.col] else { return }
+
+        let dx = current.x - touchStartPoint.x
+        let dy = current.y - touchStartPoint.y
+        let dist = hypot(dx, dy)
+        let candidateTarget = adjacentGridPos(from: startPos, dx: dx, dy: dy)
+        let validTarget: GridPos? = candidateTarget.isValid(rows: board.rows, cols: board.cols) ? candidateTarget : nil
+
+        // Below 22pt threshold: rubber-band 0.38 drag tug + neighbor recoil + 50% charge tick + dual-special electric preheat
+        if dist < swipeTriggerThreshold {
+            startNode.applyDragTug(dx: dx, dy: dy, maxDist: swipeTriggerThreshold)
+
+            if dist >= swipeTriggerThreshold * 0.50 && !didFireHalfwayChargeTick {
+                didFireHalfwayChargeTick = true
+                if sensoryFeedbackEnabled {
+                    HapticManager.shared.playDragChargeTick()
+                }
+            }
+
+            if dragPreviewTargetPos != validTarget {
+                if let oldTarget = dragPreviewTargetPos,
+                   oldTarget.isValid(rows: board.rows, cols: board.cols) {
+                    tileNodes[oldTarget.row][oldTarget.col]?.resetDragTug(animated: true)
+                }
+                dragPreviewTargetPos = validTarget
+            }
+
+            if let targetPos = validTarget,
+               let targetNode = tileNodes[targetPos.row][targetPos.col],
+               dist >= 3.0 {
+                targetNode.applyPushedRecoil(dx: dx, dy: dy, maxDist: swipeTriggerThreshold)
+
+                let isDualSpecial = (startNode.specialType != .none && targetNode.specialType != .none)
+                let isHyperNovaPreview = (startNode.specialType == .hyperNova || targetNode.specialType == .hyperNova)
+                if dist >= 6.0 && (isDualSpecial || isHyperNovaPreview) {
+                    startNode.setArcPreheatJitter(true)
+                    targetNode.setArcPreheatJitter(true)
+                    let startPt = point(for: startPos)
+                    let targetPt = point(for: targetPos)
+                    let fromVisual = CGPoint(
+                        x: startPt.x + startNode.bodyNode.position.x,
+                        y: startPt.y + startNode.bodyNode.position.y
+                    )
+                    let toVisual = CGPoint(
+                        x: targetPt.x + targetNode.bodyNode.position.x,
+                        y: targetPt.y + targetNode.bodyNode.position.y
+                    )
+                    updatePreheatArc(from: fromVisual, to: toVisual)
+                    if sensoryFeedbackEnabled {
+                        HapticManager.shared.playDualSpecialPreheatTick()
+                        SoundSynthEngine.shared.playElectricPreheat()
+                    }
+                } else {
+                    startNode.setArcPreheatJitter(false)
+                    targetNode.setArcPreheatJitter(false)
+                    removePreheatArc()
+                }
+            } else {
+                startNode.setArcPreheatJitter(false)
+                removePreheatArc()
+            }
+            return
+        }
+
+        // Crossed 22pt swap threshold: fire crisp Snap detent & immediately execute swap!
+        clearDragPreviewState(animated: false)
         didTriggerSwipeFromDrag = true
         touchStartPos = nil
 
-        if targetPos.isValid(rows: board.rows, cols: board.cols) {
+        if let targetPos = validTarget {
+            if sensoryFeedbackEnabled {
+                HapticManager.shared.playThresholdSnap()
+                SoundSynthEngine.shared.playSnap()
+            }
             clearSelection(animated: false)
             attemptSwap(from: startPos, to: targetPos)
         } else {
-            // Swiped against outer board edge: release press cleanly.
-            tileNodes[startPos.row][startPos.col]?.playPressRelease(selected: selectedPos == startPos)
+            // Swiped against outer board edge: spring back cleanly.
+            tileNodes[startPos.row][startPos.col]?.resetDragTug(animated: true)
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        bufferTouchStartPos = nil
+
         guard !isAnimating, !isInputLocked, TrainerState.shared.paintMode == .off else {
+            clearDragPreviewState(animated: true)
             touchStartPos = nil
             didTriggerSwipeFromDrag = false
             return
@@ -776,7 +908,14 @@ final class GameScene: SKScene {
         }
 
         guard !didTriggerSwipeFromDrag, let tappedPos = touchStartPos else { return }
+        let wasDraggingPreview = (dragPreviewTargetPos != nil || didFireHalfwayChargeTick)
+        clearDragPreviewState(animated: true)
         lastInteractionTime = lastSceneTime
+
+        // If user dragged meaningfully without crossing threshold, treat release as cancel spring-back.
+        if wasDraggingPreview {
+            return
+        }
 
         if let currentSelected = selectedPos {
             if currentSelected == tappedPos {
@@ -799,11 +938,74 @@ final class GameScene: SKScene {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let startPos = touchStartPos, !isAnimating {
-            tileNodes[startPos.row][startPos.col]?.playPressRelease(selected: selectedPos == startPos)
-        }
+        bufferTouchStartPos = nil
+        clearDragPreviewState(animated: !isAnimating)
         touchStartPos = nil
         didTriggerSwipeFromDrag = false
+    }
+
+    private func adjacentGridPos(from startPos: GridPos, dx: CGFloat, dy: CGFloat) -> GridPos {
+        if abs(dx) >= abs(dy) {
+            return GridPos(row: startPos.row, col: startPos.col + (dx > 0 ? 1 : -1))
+        } else {
+            // SpriteKit y increases upward, while row 0 is top -> dy > 0 means row - 1.
+            return GridPos(row: startPos.row + (dy > 0 ? -1 : 1), col: startPos.col)
+        }
+    }
+
+    private func clearDragPreviewState(animated: Bool) {
+        if let startPos = touchStartPos, startPos.isValid(rows: board.rows, cols: board.cols) {
+            tileNodes[startPos.row][startPos.col]?.resetDragTug(animated: animated)
+        }
+        if let targetPos = dragPreviewTargetPos, targetPos.isValid(rows: board.rows, cols: board.cols) {
+            tileNodes[targetPos.row][targetPos.col]?.resetDragTug(animated: animated)
+        }
+        dragPreviewTargetPos = nil
+        didFireHalfwayChargeTick = false
+        removePreheatArc()
+    }
+
+    private func updatePreheatArc(from start: CGPoint, to end: CGPoint) {
+        let path = CGMutablePath()
+        path.move(to: start)
+
+        let segments = 5
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let len = max(1.0, hypot(dx, dy))
+        let nx = -dy / len
+        let ny = dx / len
+
+        for i in 1..<segments {
+            let t = CGFloat(i) / CGFloat(segments)
+            let jitter = CGFloat.random(in: -6.5...6.5)
+            let px = start.x + dx * t + nx * jitter
+            let py = start.y + dy * t + ny * jitter
+            path.addLine(to: CGPoint(x: px, y: py))
+        }
+        path.addLine(to: end)
+
+        if let existing = preheatArcNode {
+            existing.path = path
+            existing.strokeColor = Bool.random()
+                ? UIColor(red: 1.0, green: 0.98, blue: 0.88, alpha: 0.98)
+                : UIColor(red: 0.98, green: 0.82, blue: 0.36, alpha: 0.95)
+            existing.lineWidth = CGFloat.random(in: 1.8...3.0)
+        } else {
+            let arc = SKShapeNode(path: path)
+            arc.strokeColor = UIColor(red: 1.0, green: 0.96, blue: 0.78, alpha: 0.98)
+            arc.lineWidth = 2.4
+            arc.glowWidth = 4.5
+            arc.blendMode = .add
+            arc.zPosition = 78
+            vfxLayer.addChild(arc)
+            preheatArcNode = arc
+        }
+    }
+
+    private func removePreheatArc() {
+        preheatArcNode?.removeFromParent()
+        preheatArcNode = nil
     }
 
     private func clearSelection(animated: Bool = true) {
@@ -844,6 +1046,7 @@ final class GameScene: SKScene {
                 nodeB.zPosition = 20
                 self?.isAnimating = false
                 self?.lastInteractionTime = self?.lastSceneTime ?? 0
+                self?.consumeBufferedMoveIfReady(allowExecution: true)
             }
             nodeB.playInvalidBounce(toward: pointA, origin: pointB)
             return
@@ -873,6 +1076,7 @@ final class GameScene: SKScene {
                 nodeB.zPosition = 20
                 self.isAnimating = false
                 self.lastInteractionTime = self.lastSceneTime
+                self.consumeBufferedMoveIfReady(allowExecution: true)
             }
             return
         }
@@ -889,6 +1093,42 @@ final class GameScene: SKScene {
         }
     }
 
+    private func isBulletTimeEligible(_ detonations: [DetonationEvent]) -> Bool {
+        for event in detonations {
+            switch event.kind {
+            case .hyperNova,
+                 .comboStripedStriped,
+                 .comboStripedBomb,
+                 .comboBombBomb,
+                 .comboMagicStriped,
+                 .comboMagicBomb,
+                 .comboMagicMagic:
+                return true
+            case .stripedH, .stripedV, .bomb, .magicCore:
+                continue
+            }
+        }
+        return false
+    }
+
+    /// Briefly slows board physics to 0.45x for 0.22s real time on dual-special combos or Hyper Nova,
+    /// then smoothly ramps back to 1.0x. Always scheduled on root `self` (speed = 1.0).
+    private func triggerBulletTime() {
+        let bulletKey = "noir.scene.bulletTime"
+        removeAction(forKey: bulletKey)
+        boardShakeNode.speed = 0.45
+
+        let hold = SKAction.wait(forDuration: 0.22)
+        let ramp = SKAction.customAction(withDuration: 0.06) { [weak self] _, elapsed in
+            let progress = min(1.0, max(0.0, elapsed / 0.06))
+            self?.boardShakeNode.speed = 0.45 + 0.55 * progress
+        }
+        let restore = SKAction.run { [weak self] in
+            self?.boardShakeNode.speed = 1.0
+        }
+        run(SKAction.sequence([hold, ramp, restore]), withKey: bulletKey)
+    }
+
     private func playWaves(_ waves: [ResolutionWave], index: Int, didAutoShuffle: Bool) {
         guard index < waves.count else {
             finishTurn(didAutoShuffle: didAutoShuffle)
@@ -900,9 +1140,14 @@ final class GameScene: SKScene {
         callbacks.onWaveResolved?(wave)
 
         let needsImpactHitstop = !wave.detonations.isEmpty || wave.comboIndex >= 3
+        let needsBulletTime = isBulletTimeEligible(wave.detonations)
 
         let executeWaveBurst = { [weak self] in
             guard let self = self else { return }
+
+            if needsBulletTime {
+                self.triggerBulletTime()
+            }
 
             if wave.comboIndex >= 2 {
                 self.spawnFloatingComboText(comboIndex: wave.comboIndex)
@@ -938,17 +1183,53 @@ final class GameScene: SKScene {
                 }
             }
 
-            // 2. Pop-clear all matched/blasted tiles & emit geometric gold/white shards
+            // Build Magnetic Fusion map: participating match cells fly into their newly forged special anchor
+            var fusionSourceToAnchor: [GridPos: GridPos] = [:]
+            var spawnAnchorSet: Set<GridPos> = []
+            for spawn in wave.spawnedSpecials {
+                spawnAnchorSet.insert(spawn.position)
+                for src in spawn.sourcePositions {
+                    fusionSourceToAnchor[src] = spawn.position
+                }
+            }
+            let hasMagneticFusion = !fusionSourceToAnchor.isEmpty
+            if hasMagneticFusion && self.sensoryFeedbackEnabled {
+                HapticManager.shared.playMagneticFusion()
+                SoundSynthEngine.shared.playMagneticFusion()
+            }
+
+            // 2. Clear matched/blasted tiles: Magnetic Fusion convergence OR 50ms Inhale-Pop + Jelly Droplets + Glass Glow
+            let isHeavyWave = !wave.detonations.isEmpty
             for pos in wave.clearedPositions {
                 self.notifyTileCleared(pos, comboIndex: wave.comboIndex)
                 if let node = self.tileNodes[pos.row][pos.col] {
                     self.tileNodes[pos.row][pos.col] = nil
                     self.tileNodesByID[node.tileID] = nil
                     let center = self.point(for: pos)
-                    self.spawnGeometricBurst(at: center, count: wave.detonations.isEmpty ? 5 : 7, heavy: !wave.detonations.isEmpty)
-                    node.playClearPop {}
+                    let tileColor = node.tileColor
+
+                    if let anchorPos = fusionSourceToAnchor[pos] {
+                        let anchorPt = self.point(for: anchorPos)
+                        self.spawnGlassCellGlow(at: center, color: tileColor)
+                        self.spawnFusionTrailGhost(from: center, to: anchorPt, color: tileColor)
+                        node.playMagneticConverge(to: anchorPt) {}
+                    } else if spawnAnchorSet.contains(pos) {
+                        self.spawnGlassCellGlow(at: center, color: tileColor)
+                        node.playClearPop {}
+                    } else {
+                        node.playInhalePopClear { [weak self] in
+                            self?.spawnJellyDroplets(at: center, color: tileColor, count: isHeavyWave ? 7 : 6)
+                            self?.spawnGlassCellGlow(at: center, color: tileColor)
+                            if isHeavyWave {
+                                self?.spawnGeometricBurst(at: center, count: 5, heavy: true)
+                            }
+                        }
+                    }
                 }
             }
+
+            // 2b. Neighbor Shockwave Ripple on surviving jellies 1–2 cells away from blast/clear zone
+            self.applyNeighborShockwaveRipple(clearedPositions: wave.clearedPositions, isHeavy: isHeavyWave)
 
             // 3. Apply gold-foil damage visually
             for foilEvent in wave.damagedFoils {
@@ -956,22 +1237,44 @@ final class GameScene: SKScene {
                 self.applyVisualFoilDamage(foilEvent)
             }
 
-            // 4. Forge newly created specials at match anchors
+            // 4. Forge newly created specials at match anchors (magnetic fusion waits 0.105s for impact arrival)
             for spawn in wave.spawnedSpecials {
                 let node = TileNode(tile: spawn.tile, gridPos: spawn.position, tileSize: self.tileSize)
-                node.position = self.point(for: spawn.position)
+                let anchorPt = self.point(for: spawn.position)
+                node.position = anchorPt
                 node.zPosition = 24
                 self.tilesLayer.addChild(node)
                 self.tileNodes[spawn.position.row][spawn.position.col] = node
                 self.tileNodesByID[spawn.tile.id] = node
-                node.playSpecialForgePop()
-                self.spawnForgeGlow(at: node.position)
+
+                if !spawn.sourcePositions.isEmpty {
+                    node.alpha = 0.0
+                    node.run(SKAction.sequence([
+                        SKAction.wait(forDuration: 0.105),
+                        SKAction.run { [weak self, weak node] in
+                            node?.alpha = 1.0
+                            node?.playMagneticFusionBirth()
+                            self?.spawnForgeGlow(at: anchorPt)
+                        }
+                    ]))
+                } else {
+                    node.playSpecialForgePop()
+                    self.spawnForgeGlow(at: anchorPt)
+                }
             }
 
             self.notifyBoardStateUpdated()
 
-            // 5. After brief clear beat, animate gravity falls + new tile drops with Squash & Stretch
-            let clearBeat: TimeInterval = wave.detonations.isEmpty ? 0.13 : 0.20
+            // 5. After clear/fusion/bullet-time beat, launch Domino Wave Gravity + Refill
+            let clearBeat: TimeInterval
+            if needsBulletTime {
+                clearBeat = 0.29
+            } else if hasMagneticFusion {
+                clearBeat = 0.22
+            } else {
+                clearBeat = wave.detonations.isEmpty ? 0.14 : 0.21
+            }
+
             self.run(SKAction.sequence([
                 SKAction.wait(forDuration: clearBeat),
                 SKAction.run { [weak self] in
@@ -999,44 +1302,35 @@ final class GameScene: SKScene {
 
     private func playGravityAndRefill(for wave: ResolutionWave, completion: @escaping () -> Void) {
         var maxFinishTime: TimeInterval = 0.0
+        var minTouchdownTime: TimeInterval = .greatestFiniteMagnitude
+
+        // Unified falling entries so each column drops in true 22ms bottom-to-top Domino Wave order
+        struct FallingEntry {
+            let node: TileNode
+            let to: GridPos
+            let distanceRows: Int
+        }
+
+        var entriesByCol: [Int: [FallingEntry]] = [:]
 
         // Detach all moving nodes first so column writes never collide
-        var movingNodes: [(TileNode, TileFallMove)] = []
         for move in wave.fallMoves {
             if let node = tileNodesByID[move.tileID] {
                 if tileNodes[move.from.row][move.from.col]?.tileID == move.tileID {
                     tileNodes[move.from.row][move.from.col] = nil
                 }
-                movingNodes.append((node, move))
+                tileNodes[move.to.row][move.to.col] = node
+                node.gridPos = move.to
+                node.zPosition = 20
+
+                let distanceRows = max(1, move.to.row - move.from.row)
+                entriesByCol[move.to.col, default: []].append(
+                    FallingEntry(node: node, to: move.to, distanceRows: distanceRows)
+                )
             }
         }
 
-        for (node, move) in movingNodes {
-            tileNodes[move.to.row][move.to.col] = node
-            node.gridPos = move.to
-            node.zPosition = 20
-
-            let distanceRows = max(1, move.to.row - move.from.row)
-            let dropDuration = 0.085 + sqrt(Double(distanceRows)) * 0.072
-            let colDelay = Double(move.to.col) * 0.008
-            let destination = point(for: move.to)
-
-            let fall = SKAction.move(to: destination, duration: dropDuration)
-            fall.timingMode = .easeIn
-
-            let sequence = SKAction.sequence([
-                SKAction.wait(forDuration: colDelay),
-                fall,
-                SKAction.run { [weak self, weak node] in
-                    node?.playLandingSquash()
-                    self?.handleTileTouchdown()
-                }
-            ])
-            node.run(sequence)
-            maxFinishTime = max(maxFinishTime, colDelay + dropDuration)
-        }
-
-        // Spawn newly refilled tiles above top edge & drop into vacant top cells
+        // Spawn newly refilled tiles above top edge & append into same column domino queue
         for spawn in wave.newTiles {
             let node = TileNode(tile: spawn.tile, gridPos: spawn.to, tileSize: tileSize)
             node.position = point(forRow: spawn.spawnRow, col: spawn.to.col)
@@ -1046,29 +1340,65 @@ final class GameScene: SKScene {
             tileNodesByID[spawn.tile.id] = node
 
             let distanceRows = max(1, spawn.to.row - spawn.spawnRow)
-            let dropDuration = 0.085 + sqrt(Double(distanceRows)) * 0.072
-            let colDelay = Double(spawn.to.col) * 0.008
-            let destination = point(for: spawn.to)
-
-            let fall = SKAction.move(to: destination, duration: dropDuration)
-            fall.timingMode = .easeIn
-
-            let sequence = SKAction.sequence([
-                SKAction.wait(forDuration: colDelay),
-                fall,
-                SKAction.run { [weak self, weak node] in
-                    node?.playLandingSquash()
-                    self?.handleTileTouchdown()
-                }
-            ])
-            node.run(sequence)
-            maxFinishTime = max(maxFinishTime, colDelay + dropDuration)
+            entriesByCol[spawn.to.col, default: []].append(
+                FallingEntry(node: node, to: spawn.to, distanceRows: distanceRows)
+            )
         }
 
-        let landedCount = movingNodes.count + wave.newTiles.count
+        var landedCount = 0
+        for (col, entries) in entriesByCol {
+            // Bottom-most destination row falls first (domino wave staggered 22ms bottom-to-top)
+            let sorted = entries.sorted { $0.to.row > $1.to.row }
+            for (rankInCol, entry) in sorted.enumerated() {
+                landedCount += 1
+                let dropDuration = 0.082 + sqrt(Double(entry.distanceRows)) * 0.070
+                let dominoDelay = Double(rankInCol) * 0.022 + Double(col) * 0.006
+                let destination = point(for: entry.to)
+                let targetPos = entry.to
+
+                let fall = SKAction.move(to: destination, duration: dropDuration)
+                fall.timingMode = .easeIn
+
+                let sequence = SKAction.sequence([
+                    SKAction.wait(forDuration: dominoDelay),
+                    fall,
+                    SKAction.run { [weak self, weak node = entry.node] in
+                        node?.playLandingSquash()
+                        // Stacking Weight Transfer ("叠罗汉"): compress the tile directly underneath by ~7%
+                        if let self = self {
+                            let belowRow = targetPos.row + 1
+                            if belowRow < self.board.rows,
+                               let belowNode = self.tileNodes[belowRow][targetPos.col] {
+                                belowNode.playStackedWeightSquash()
+                            }
+                            if self.sensoryFeedbackEnabled {
+                                SoundSynthEngine.shared.playTileLand()
+                            }
+                        }
+                    }
+                ])
+                entry.node.run(sequence)
+
+                let touchdownAt = dominoDelay + dropDuration
+                minTouchdownTime = min(minTouchdownTime, touchdownAt)
+                maxFinishTime = max(maxFinishTime, touchdownAt)
+            }
+        }
+
         if landedCount == 0 {
             completion()
             return
+        }
+
+        // Fire staggered domino wave landing beads precisely when the leading tiles hit bottom
+        if sensoryFeedbackEnabled && minTouchdownTime.isFinite {
+            let countSnapshot = landedCount
+            run(SKAction.sequence([
+                SKAction.wait(forDuration: max(0.0, minTouchdownTime)),
+                SKAction.run {
+                    HapticManager.shared.playWaveLandingBeads(count: countSnapshot)
+                }
+            ]))
         }
 
         run(SKAction.sequence([
@@ -1084,20 +1414,38 @@ final class GameScene: SKScene {
     private func finishTurn(didAutoShuffle: Bool) {
         let finalizeUnlock = { [weak self] in
             guard let self = self else { return }
+            self.boardShakeNode.speed = 1.0
             self.reconcileVisualGridWithModel()
             self.isAnimating = false
             self.lastInteractionTime = self.lastSceneTime
             self.notifyBoardStateUpdated()
             self.callbacks.onTurnFinished?()
+            self.consumeBufferedMoveIfReady(allowExecution: !didAutoShuffle)
         }
 
         if didAutoShuffle {
+            bufferedMove = nil
             playBoardShuffleAnimation {
                 finalizeUnlock()
             }
         } else {
             finalizeUnlock()
         }
+    }
+
+    private func consumeBufferedMoveIfReady(allowExecution: Bool) {
+        guard let pending = bufferedMove else { return }
+        bufferedMove = nil
+        guard allowExecution, !isInputLocked, !isAnimating else { return }
+        let age = CACurrentMediaTime() - pending.timestamp
+        guard age <= preInputBufferWindow else { return }
+
+        clearSelection(animated: false)
+        if sensoryFeedbackEnabled {
+            HapticManager.shared.playThresholdSnap()
+            SoundSynthEngine.shared.playSnap()
+        }
+        attemptSwap(from: pending.from, to: pending.to)
     }
 
     private func spawnFloatingComboText(comboIndex: Int) {
@@ -1513,6 +1861,136 @@ final class GameScene: SKScene {
                 SKAction.group([move, spin, shrinkFade]),
                 SKAction.removeFromParent()
             ]))
+        }
+    }
+
+    /// Bursts 5–7 glossy translucent same-color jelly droplets arcing outward and falling with gravity.
+    private func spawnJellyDroplets(at center: CGPoint, color: TileColor, count: Int) {
+        let clampedCount = min(max(count, 5), 7)
+        let dropletTexture = TextureFactory.shared.jellyDropletTexture(for: color)
+
+        for _ in 0..<clampedCount {
+            let droplet = SKSpriteNode(texture: dropletTexture)
+            let startScale = CGFloat.random(in: 0.65...1.12)
+            droplet.setScale(startScale)
+            droplet.position = CGPoint(
+                x: center.x + CGFloat.random(in: -5...5),
+                y: center.y + CGFloat.random(in: -5...5)
+            )
+            droplet.zPosition = 68
+            droplet.alpha = 0.96
+            vfxLayer.addChild(droplet)
+
+            let startPos = droplet.position
+            let angle = CGFloat.random(in: 0..<(CGFloat.pi * 2.0))
+            let speed = CGFloat.random(in: 64.0...132.0)
+            let vx = cos(angle) * speed
+            let vy = sin(angle) * speed * 0.85 + CGFloat.random(in: 24.0...58.0)
+            let gravity: CGFloat = 460.0
+            let duration = TimeInterval.random(in: 0.30...0.42)
+
+            let arcMotion = SKAction.customAction(withDuration: duration) { node, elapsed in
+                let t = elapsed
+                node.position = CGPoint(
+                    x: startPos.x + vx * t,
+                    y: startPos.y + vy * t - 0.5 * gravity * t * t
+                )
+            }
+            let fadeShrink = SKAction.group([
+                SKAction.scale(to: startScale * 0.22, duration: duration),
+                SKAction.sequence([
+                    SKAction.wait(forDuration: duration * 0.45),
+                    SKAction.fadeAlpha(to: 0.0, duration: duration * 0.55)
+                ])
+            ])
+            droplet.run(SKAction.sequence([
+                SKAction.group([arcMotion, fadeShrink]),
+                SKAction.removeFromParent()
+            ]))
+        }
+    }
+
+    /// Lights up the smoked dark-glass well beneath a cleared jelly with matching translucent color glow (0.35s fade).
+    private func spawnGlassCellGlow(at center: CGPoint, color: TileColor) {
+        let factory = TextureFactory.shared
+        let glow = SKSpriteNode(texture: factory.cellJuiceGlowTexture)
+        glow.size = CGSize(width: tileSize * 0.94, height: tileSize * 0.94)
+        glow.position = center
+        glow.color = factory.jellyTintColor(for: color)
+        glow.colorBlendFactor = 1.0
+        glow.blendMode = .add
+        glow.alpha = 0.76
+        glow.zPosition = 3
+        foilLayer.addChild(glow)
+
+        let pulseIn = SKAction.scale(to: 1.04, duration: 0.05)
+        pulseIn.timingMode = .easeOut
+        let fadeOut = SKAction.group([
+            SKAction.scale(to: 0.92, duration: 0.35),
+            SKAction.fadeAlpha(to: 0.0, duration: 0.35)
+        ])
+        fadeOut.timingMode = .easeOut
+        glow.run(SKAction.sequence([pulseIn, fadeOut, SKAction.removeFromParent()]))
+    }
+
+    /// Soft luminous trailing echoes following tiles during 0.11s Magnetic Fusion convergence.
+    private func spawnFusionTrailGhost(from start: CGPoint, to end: CGPoint, color: TileColor) {
+        let factory = TextureFactory.shared
+        let tint = factory.jellyTintColor(for: color)
+
+        for idx in 0..<2 {
+            let ghost = SKSpriteNode(texture: factory.softGlowTexture)
+            ghost.size = CGSize(width: tileSize * 0.72, height: tileSize * 0.72)
+            ghost.position = start
+            ghost.color = tint
+            ghost.colorBlendFactor = 0.85
+            ghost.blendMode = .add
+            ghost.alpha = idx == 0 ? 0.65 : 0.42
+            ghost.zPosition = 63
+            vfxLayer.addChild(ghost)
+
+            let delay = Double(idx) * 0.025
+            let fly = SKAction.move(to: end, duration: 0.11)
+            fly.timingMode = .easeIn
+            let fade = SKAction.group([
+                SKAction.scale(to: 0.25, duration: 0.11),
+                SKAction.fadeAlpha(to: 0.0, duration: 0.11)
+            ])
+            ghost.run(SKAction.sequence([
+                SKAction.wait(forDuration: delay),
+                SKAction.group([fly, fade]),
+                SKAction.removeFromParent()
+            ]))
+        }
+    }
+
+    /// Pushes surviving jellies within 1–2 Chebyshev cells radially outward on `bodyNode` with damped tilt sway.
+    private func applyNeighborShockwaveRipple(clearedPositions: [GridPos], isHeavy: Bool) {
+        guard !clearedPositions.isEmpty else { return }
+
+        for r in 0..<board.rows {
+            for c in 0..<board.cols {
+                guard let node = tileNodes[r][c] else { continue }
+                var minChebyshev = Int.max
+                var nearestCleared: GridPos?
+
+                for cp in clearedPositions {
+                    let dist = max(abs(r - cp.row), abs(c - cp.col))
+                    if dist > 0 && dist < minChebyshev {
+                        minChebyshev = dist
+                        nearestCleared = cp
+                    }
+                }
+
+                guard let sourcePos = nearestCleared, minChebyshev == 1 || minChebyshev == 2 else { continue }
+                let baseStrength: CGFloat = (minChebyshev == 1) ? 1.0 : 0.55
+                let finalStrength = baseStrength * (isHeavy ? 1.25 : 1.0)
+                node.playRipplePush(
+                    from: point(for: sourcePos),
+                    tileCenter: point(forRow: r, col: c),
+                    strength: finalStrength
+                )
+            }
         }
     }
 

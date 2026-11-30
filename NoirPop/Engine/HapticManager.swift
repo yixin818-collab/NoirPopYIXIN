@@ -73,8 +73,14 @@ final class HapticManager {
     // Throttling timestamps (seconds via CACurrentMediaTime)
     private var lastLandingTime: CFTimeInterval = 0
     private var lastFoilTime: CFTimeInterval = 0
+    private var lastPreheatTime: CFTimeInterval = 0
+    private var lastJiggleTime: CFTimeInterval = 0
+    private var lastWaveBeadTime: CFTimeInterval = 0
     private let landingCooldown: CFTimeInterval = 0.080
     private let foilCooldown: CFTimeInterval = 0.040
+    private let preheatCooldown: CFTimeInterval = 0.095
+    private let jiggleCooldown: CFTimeInterval = 0.180
+    private let waveBeadCooldown: CFTimeInterval = 0.080
 
     // Fallback impact generators for non-CoreHaptics devices
     private let lightImpact = UIImpactFeedbackGenerator(style: .light)
@@ -509,7 +515,8 @@ final class HapticManager {
         playPattern(events: events)
     }
 
-    /// Maximum-tier Hyper Nova nuclear blast: rising charge -> 1.0 seismic detonation -> dense chain bursts.
+    /// Maximum-tier 3-stage Hyper Nova nuclear blast:
+    /// 1) 0.16s rising charge sweep -> 2) 1.0 seismic low-frequency punch + rumble -> 3) dense crystalline aftershocks.
     func playHyperNovaNuclearBlast() {
         guard isEnabled else { return }
         guard supportsHaptics else {
@@ -517,23 +524,40 @@ final class HapticManager {
             return
         }
 
+        let startSharp = scaledSharpness(0.25)
+        let endSharp = scaledSharpness(0.92)
+        let deltaSharp = max(0.0, endSharp - startSharp)
+
         let events: [CHHapticEvent] = [
-            continuous(intensity: 0.92, sharpness: 0.32, at: 0.0, duration: 0.12),
-            transient(intensity: 1.0, sharpness: 0.18, at: 0.12),
-            transient(intensity: 1.0, sharpness: 0.95, at: 0.126),
-            continuous(intensity: 0.96, sharpness: 0.24, at: 0.135, duration: 0.30),
-            transient(intensity: 0.95, sharpness: 0.88, at: 0.175),
-            transient(intensity: 0.92, sharpness: 0.92, at: 0.220),
-            transient(intensity: 0.88, sharpness: 0.96, at: 0.265),
-            transient(intensity: 0.82, sharpness: 0.98, at: 0.315),
-            transient(intensity: 0.72, sharpness: 1.00, at: 0.370),
-            transient(intensity: 0.58, sharpness: 1.00, at: 0.430)
+            // Stage 1: 0.16s charging sweep
+            continuous(intensity: 0.94, sharpness: 0.25, at: 0.0, duration: 0.16),
+            // Stage 2: 1.0 low-frequency seismic punch + decaying sub-rumble
+            transient(intensity: 1.0, sharpness: 0.16, at: 0.16),
+            transient(intensity: 1.0, sharpness: 0.96, at: 0.168),
+            continuous(intensity: 0.96, sharpness: 0.22, at: 0.172, duration: 0.26),
+            // Stage 3: 6 dense high-sharpness crystalline aftershocks
+            transient(intensity: 0.96, sharpness: 0.90, at: 0.210),
+            transient(intensity: 0.92, sharpness: 0.93, at: 0.258),
+            transient(intensity: 0.86, sharpness: 0.96, at: 0.308),
+            transient(intensity: 0.78, sharpness: 0.98, at: 0.360),
+            transient(intensity: 0.68, sharpness: 1.00, at: 0.415),
+            transient(intensity: 0.56, sharpness: 1.00, at: 0.470)
         ]
-        let chargeCurve = CHHapticParameterCurve(
+
+        let chargeIntensity = CHHapticParameterCurve(
             parameterID: .hapticIntensityControl,
             controlPoints: [
                 CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 0.30),
-                CHHapticParameterCurve.ControlPoint(relativeTime: 0.12, value: 1.0)
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.11, value: 0.78),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.16, value: 1.0)
+            ],
+            relativeTime: 0.0
+        )
+        let chargeSharpness = CHHapticParameterCurve(
+            parameterID: .hapticSharpnessControl,
+            controlPoints: [
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 0.0),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.16, value: deltaSharp)
             ],
             relativeTime: 0.0
         )
@@ -541,12 +565,128 @@ final class HapticManager {
             parameterID: .hapticIntensityControl,
             controlPoints: [
                 CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 1.0),
-                CHHapticParameterCurve.ControlPoint(relativeTime: 0.16, value: 0.65),
-                CHHapticParameterCurve.ControlPoint(relativeTime: 0.30, value: 0.0)
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.14, value: 0.62),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.26, value: 0.0)
             ],
-            relativeTime: 0.135
+            relativeTime: 0.172
         )
-        playPattern(events: events, curves: [chargeCurve, rumbleDecay])
+        playPattern(events: events, curves: [chargeIntensity, chargeSharpness, rumbleDecay])
+    }
+
+    // MARK: - Stage 2 High-Craft Tactile Micro-Haptics
+
+    /// Feather-light halfway charge tick when dragging past 50% of the 22pt swap threshold.
+    func playDragChargeTick() {
+        guard isEnabled else { return }
+        guard supportsHaptics else {
+            lightImpact.impactOccurred(intensity: CGFloat(scaledIntensity(0.34)))
+            return
+        }
+        playPattern(events: [transient(intensity: 0.34, sharpness: 0.80, at: 0.0)])
+    }
+
+    /// Ultra-crisp mechanical detent "Snap" the instant a drag crosses the 22pt swap threshold.
+    func playThresholdSnap() {
+        guard isEnabled else { return }
+        guard supportsHaptics else {
+            rigidImpact.impactOccurred(intensity: CGFloat(scaledIntensity(0.78)))
+            return
+        }
+        playPattern(events: [transient(intensity: 0.78, sharpness: 0.96, at: 0.0)])
+    }
+
+    /// 95ms-throttled continuous electric tremor while pulling two specials (or Hyper Nova) toward each other.
+    func playDualSpecialPreheatTick() {
+        guard isEnabled else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastPreheatTime >= preheatCooldown else { return }
+        lastPreheatTime = now
+
+        guard supportsHaptics else {
+            lightImpact.impactOccurred(intensity: CGFloat(scaledIntensity(0.42)))
+            return
+        }
+        let events = [
+            continuous(intensity: 0.44, sharpness: 0.74, at: 0.0, duration: 0.085)
+        ]
+        playPattern(events: events)
+    }
+
+    /// Magnetic convergence suction (`0.10s` rising continuous pull) -> heavy crystalline fusion impact.
+    func playMagneticFusion() {
+        guard isEnabled else { return }
+        guard supportsHaptics else {
+            rigidImpact.impactOccurred(intensity: CGFloat(scaledIntensity(0.92)))
+            return
+        }
+
+        let startSharp = scaledSharpness(0.40)
+        let endSharp = scaledSharpness(0.90)
+        let deltaSharp = max(0.0, endSharp - startSharp)
+
+        let events = [
+            continuous(intensity: 0.88, sharpness: 0.40, at: 0.0, duration: 0.10),
+            transient(intensity: 0.95, sharpness: 0.92, at: 0.105)
+        ]
+        let suctionIntensity = CHHapticParameterCurve(
+            parameterID: .hapticIntensityControl,
+            controlPoints: [
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 0.30),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.07, value: 0.72),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.10, value: 1.0)
+            ],
+            relativeTime: 0.0
+        )
+        let suctionSharpness = CHHapticParameterCurve(
+            parameterID: .hapticSharpnessControl,
+            controlPoints: [
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 0.0),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.10, value: deltaSharp)
+            ],
+            relativeTime: 0.0
+        )
+        playPattern(events: events, curves: [suctionIntensity, suctionSharpness])
+    }
+
+    /// Staggered domino landing beads (30ms intervals, 80ms cooldown) synced to wave gravity touchdown.
+    func playWaveLandingBeads(count: Int) {
+        guard isEnabled, count > 0 else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastWaveBeadTime >= waveBeadCooldown else { return }
+        lastWaveBeadTime = now
+
+        guard supportsHaptics else {
+            lightImpact.impactOccurred(intensity: CGFloat(scaledIntensity(0.48)))
+            return
+        }
+        let beadCount = min(max(count, 1), 5)
+        var events: [CHHapticEvent] = []
+        for i in 0..<beadCount {
+            let intensityStep = Float(i) * 0.024
+            let sharpStep = Float(i) * 0.020
+            events.append(
+                transient(
+                    intensity: min(0.62, 0.44 + intensityStep),
+                    sharpness: min(0.50, 0.34 + sharpStep),
+                    at: Double(i) * 0.030
+                )
+            )
+        }
+        playPattern(events: events)
+    }
+
+    /// Soft 180ms-throttled jelly wobble tick triggered by CoreMotion "Shake Jelly".
+    func playMotionJiggle() {
+        guard isEnabled else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastJiggleTime >= jiggleCooldown else { return }
+        lastJiggleTime = now
+
+        guard supportsHaptics else {
+            lightImpact.impactOccurred(intensity: CGFloat(scaledIntensity(0.32)))
+            return
+        }
+        playPattern(events: [transient(intensity: 0.32, sharpness: 0.36, at: 0.0)])
     }
 
     /// Routes any `DetonationEvent.Kind` to its tailored haptic signature.
