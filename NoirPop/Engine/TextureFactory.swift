@@ -140,12 +140,13 @@ final class TextureFactory {
             UIColor(red: 0.18, green: 0.77, blue: 1.00, alpha: 1.0),
             UIColor(red: 0.74, green: 0.42, blue: 1.00, alpha: 1.0)
         ]
+        let scale = renderScale
         rainbowSparkTextures = rainbowHues.map { hue in
             TextureFactory.renderDiamondParticle(
                 fill: hue,
                 highlight: UIColor.white,
                 size: CGSize(width: 14, height: 14),
-                scale: renderScale
+                scale: scale
             )
         }
         softGlowTexture = TextureFactory.renderSoftGlow(
