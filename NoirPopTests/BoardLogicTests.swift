@@ -601,4 +601,103 @@ final class BoardLogicTests: XCTestCase {
         XCTAssertTrue(board.allSpecialPositions().isEmpty)
         XCTAssertFalse(MatchDetector.hasAnyMatch(in: board.tiles))
     }
+
+    // MARK: - 8. NOIR POP v2.0 Trainer, Hyper Nova, Forced Free Swap & 3-Color Frenzy
+
+    func testHyperNovaOneSwipeWipesAll64CellsAndDecrementsAllFoilsOnce() throws {
+        var tiles = makeDeadlockTiles()
+        var foils = makeEmptyFoils()
+        for r in 0..<8 {
+            for c in 0..<8 {
+                foils[r][c] = (r + c).isMultiple(of: 2) ? .doubleGold : .singleGold
+            }
+        }
+        // Place a single Hyper Nova at (3,3) next to an ordinary tile at (3,4), plus extra bombs elsewhere.
+        setTile(&tiles, row: 3, col: 3, color: .pearlWhite, special: .hyperNova)
+        setTile(&tiles, row: 1, col: 1, color: .obsidianBlack, special: .bomb)
+        setTile(&tiles, row: 6, col: 6, color: .blackGold, special: .hyperNova)
+
+        let board = BoardModel(customTiles: tiles, foils: foils, rng: SeededRandomNumberGenerator(seed: 801))
+        let result = board.performSwap(
+            from: GridPos(row: 3, col: 3),
+            to: GridPos(row: 3, col: 4),
+            autoShuffleOnDeadlock: false
+        )
+
+        XCTAssertTrue(result.isValid)
+        XCTAssertFalse(result.isForcedFreeMove)
+        let wave1 = try XCTUnwrap(result.waves.first)
+        XCTAssertEqual(wave1.clearedPositions.count, 64)
+        XCTAssertEqual(wave1.damagedFoils.count, 64)
+        XCTAssertEqual(wave1.detonations.first?.kind, .hyperNova)
+        for event in wave1.damagedFoils {
+            let expectedPrev: CellFoil = (event.position.row + event.position.col).isMultiple(of: 2)
+                ? .doubleGold
+                : .singleGold
+            XCTAssertEqual(event.previousFoil, expectedPrev)
+            XCTAssertEqual(event.newFoil, expectedPrev.damaged())
+        }
+    }
+
+    func testForcedFreeSwapAllowsNonMatchingAdjacentSwapWithoutWaves() {
+        let tiles = makeDeadlockTiles()
+        let board = BoardModel(customTiles: tiles, rng: SeededRandomNumberGenerator(seed: 802))
+        let pA = GridPos(row: 0, col: 0)
+        let pB = GridPos(row: 0, col: 1)
+        let tileA = board.tile(at: pA)
+        let tileB = board.tile(at: pB)
+
+        // Normally invalid on a deadlock board
+        let normalResult = board.performSwap(from: pA, to: pB, allowForcedFreeSwap: false)
+        XCTAssertFalse(normalResult.isValid)
+
+        // With Trainer Forced Free Move enabled -> succeeds with isForcedFreeMove == true & no waves
+        let forcedResult = board.performSwap(from: pA, to: pB, allowForcedFreeSwap: true)
+        XCTAssertTrue(forcedResult.isValid)
+        XCTAssertTrue(forcedResult.isForcedFreeMove)
+        XCTAssertTrue(forcedResult.waves.isEmpty)
+        XCTAssertEqual(board.tile(at: pA)?.id, tileB?.id)
+        XCTAssertEqual(board.tile(at: pB)?.id, tileA?.id)
+    }
+
+    func testThreeColorFrenzySpawnsOnlyFirstThreeColors() throws {
+        var tiles = makeDeadlockTiles()
+        setTile(&tiles, row: 3, col: 3, color: .pearlWhite, special: .hyperNova)
+
+        let board = BoardModel(customTiles: tiles, rng: SeededRandomNumberGenerator(seed: 803))
+        board.activeColorCount = 3
+
+        let result = board.performSwap(
+            from: GridPos(row: 3, col: 3),
+            to: GridPos(row: 3, col: 4),
+            autoShuffleOnDeadlock: false
+        )
+        XCTAssertTrue(result.isValid)
+        let wave1 = try XCTUnwrap(result.waves.first)
+        XCTAssertEqual(wave1.newTiles.count, 64)
+
+        let allowed = Set(TileColor.allCases.prefix(3))
+        for spawn in wave1.newTiles {
+            XCTAssertTrue(allowed.contains(spawn.tile.color), "3-color frenzy spawned forbidden color \(spawn.tile.color)")
+        }
+    }
+
+    func testTrainerMutationsDropSpecialsCleanly() throws {
+        let board = BoardModel(rng: SeededRandomNumberGenerator(seed: 804))
+
+        let nova = try XCTUnwrap(board.dropHyperNovaAtCenter())
+        XCTAssertEqual(board.tile(at: nova.position)?.special, .hyperNova)
+
+        let dual = board.dropDualMagicCoresAtCenter()
+        XCTAssertEqual(dual.count, 2)
+        for item in dual {
+            XCTAssertEqual(board.tile(at: item.position)?.special, .magicCore)
+        }
+
+        let party = board.triggerBombParty(count: 6)
+        XCTAssertEqual(party.count, 6)
+        for item in party {
+            XCTAssertTrue(item.tile.special == .bomb || item.tile.special.isStriped)
+        }
+    }
 }

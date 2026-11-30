@@ -8,9 +8,11 @@ struct SettingsModalView: View {
     var onRestart: (() -> Void)? = nil
     var onReturnHome: (() -> Void)? = nil
 
+    @ObservedObject private var trainer = TrainerState.shared
     @State private var isSoundEnabled: Bool = SoundSynthEngine.shared.isEnabled
     @State private var isHapticEnabled: Bool = HapticManager.shared.isEnabled
     @State private var selectedIntensity: HapticIntensity = HapticManager.shared.intensity
+    @State private var showUnlockNotice: Bool = false
 
     var body: some View {
         ZStack {
@@ -20,7 +22,7 @@ struct SettingsModalView: View {
                     onClose()
                 }
 
-            VStack(spacing: 22) {
+            VStack(spacing: 20) {
                 // Header
                 HStack {
                     Text(isInGame ? "暂停 · 设置" : "设置")
@@ -144,6 +146,27 @@ struct SettingsModalView: View {
                     .opacity(isHapticEnabled ? 1.0 : 0.55)
                 }
 
+                // Hidden Trainer Floating Button Visibility Toggle (appears once unlocked)
+                if trainer.isUnlocked {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("⚡ 内置修改器入口")
+                                .font(.system(size: 13, weight: .regular))
+                                .tracking(1.2)
+                                .foregroundStyle(NoirTheme.rainbowGradient)
+                            Text("局内右上角显示 ⚡ 悬浮按钮")
+                                .font(.system(size: 10, weight: .light))
+                                .foregroundColor(NoirTheme.mutedSlate)
+                        }
+
+                        Spacer()
+
+                        Toggle("", isOn: $trainer.isFloatingButtonVisible)
+                            .labelsHidden()
+                            .tint(NoirTheme.champagneGold)
+                    }
+                }
+
                 // In-Game Actions (Restart / Return Home)
                 if isInGame {
                     Rectangle()
@@ -195,8 +218,32 @@ struct SettingsModalView: View {
                     }
                 }
 
+                if showUnlockNotice {
+                    Text("⚡ 隐藏修改器已解锁")
+                        .font(.system(size: 11, weight: .medium))
+                        .tracking(1.5)
+                        .foregroundStyle(NoirTheme.rainbowGradient)
+                        .transition(.opacity)
+                }
+
                 ByYixinWatermark(style: .staticFooter)
-                    .padding(.top, 4)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 14)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if trainer.registerSecretWatermarkTap() {
+                            HapticManager.shared.playTrainerUnlocked()
+                            SoundSynthEngine.shared.playMagicCombo(isUltimate: false)
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                showUnlockNotice = true
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    showUnlockNotice = false
+                                }
+                            }
+                        }
+                    }
             }
             .padding(24)
             .frame(maxWidth: 332)
@@ -205,7 +252,7 @@ struct SettingsModalView: View {
                     RoundedRectangle(cornerRadius: 14)
                         .fill(.ultraThinMaterial)
                     RoundedRectangle(cornerRadius: 14)
-                        .fill(NoirTheme.background.opacity(0.80))
+                        .fill(NoirTheme.background.opacity(0.84))
                 }
             )
             .overlay(

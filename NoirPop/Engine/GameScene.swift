@@ -32,6 +32,7 @@ extension GameSceneDelegate {
 struct GameSceneCallbacks {
     var onTileSelected: ((GridPos) -> Void)?
     var onSwap: ((GridPos, GridPos) -> Void)?
+    var onForcedFreeSwap: ((GridPos, GridPos) -> Void)?
     var onInvalidSwap: ((GridPos, GridPos) -> Void)?
     var onTileCleared: ((GridPos, Int) -> Void)?
     var onBatchLanded: ((Int) -> Void)?
@@ -44,8 +45,8 @@ struct GameSceneCallbacks {
     var onBoardStateUpdated: ((Int, Int) -> Void)?
 }
 
-/// 120Hz SpriteKit scene driving NOIR POP board visuals, jelly Squash & Stretch physics,
-/// dual gesture input (instant swipe + tap-to-swap), wave choreography, VFX, and 4.5s idle hints.
+/// 120Hz SpriteKit scene driving NOIR POP v2.0 dark glass + translucent jelly visuals,
+/// dual gesture input (instant swipe + tap-to-swap), Trainer tools, wave choreography, VFX, and 4.5s idle hints.
 final class GameScene: SKScene {
 
     // MARK: - Hooks & Logic Model
@@ -106,16 +107,18 @@ final class GameScene: SKScene {
 
     init(size: CGSize = .zero, board: BoardModel = GameScene.makeDefaultPlayableBoard()) {
         self.board = board
+        self.board.activeColorCount = TrainerState.shared.threeColorFrenzy ? 3 : TileColor.allCases.count
         super.init(size: size)
         self.scaleMode = .resizeFill
-        self.backgroundColor = UIColor(red: 0x0B / 255.0, green: 0x0B / 255.0, blue: 0x0D / 255.0, alpha: 1.0)
+        self.backgroundColor = UIColor(red: 0x0D / 255.0, green: 0x0F / 255.0, blue: 0x16 / 255.0, alpha: 1.0)
     }
 
     required init?(coder aDecoder: NSCoder) {
         self.board = GameScene.makeDefaultPlayableBoard()
+        self.board.activeColorCount = TrainerState.shared.threeColorFrenzy ? 3 : TileColor.allCases.count
         super.init(coder: aDecoder)
         self.scaleMode = .resizeFill
-        self.backgroundColor = UIColor(red: 0x0B / 255.0, green: 0x0B / 255.0, blue: 0x0D / 255.0, alpha: 1.0)
+        self.backgroundColor = UIColor(red: 0x0D / 255.0, green: 0x0F / 255.0, blue: 0x16 / 255.0, alpha: 1.0)
     }
 
     /// Generates a default playable 8x8 board with a subtle luxury diamond gold-foil pattern for testing.
@@ -191,6 +194,7 @@ final class GameScene: SKScene {
         vfxLayer.removeAllChildren()
 
         board = newBoard
+        board.activeColorCount = TrainerState.shared.threeColorFrenzy ? 3 : TileColor.allCases.count
         moveCount = 0
         isAnimating = false
         isInputLocked = false
@@ -396,6 +400,71 @@ final class GameScene: SKScene {
         }
     }
 
+    // MARK: - Trainer Actions (Built-in Hidden Trainer)
+
+    func setThreeColorFrenzy(_ enabled: Bool) {
+        board.activeColorCount = enabled ? 3 : TileColor.allCases.count
+    }
+
+    func trainerDropHyperNova() {
+        guard !isAnimating, !isInputLocked else { return }
+        clearSelection(animated: false)
+        clearHint()
+        guard let dropped = board.dropHyperNovaAtCenter(),
+              let node = tileNodes[dropped.position.row][dropped.position.col] else { return }
+        node.updateAppearance(color: dropped.tile.color, special: dropped.tile.special)
+        node.playSpecialForgePop()
+        let pt = point(for: dropped.position)
+        spawnForgeGlow(at: pt)
+        spawnRainbowShockwave(at: pt, maxRadius: tileSize * 1.9)
+        if sensoryFeedbackEnabled {
+            HapticManager.shared.playTrainerUnlocked()
+            SoundSynthEngine.shared.playMagicCombo(isUltimate: false)
+        }
+    }
+
+    func trainerDropDualMagicCores() {
+        guard !isAnimating, !isInputLocked else { return }
+        clearSelection(animated: false)
+        clearHint()
+        let dropped = board.dropDualMagicCoresAtCenter()
+        for item in dropped {
+            if let node = tileNodes[item.position.row][item.position.col] {
+                node.updateAppearance(color: item.tile.color, special: item.tile.special)
+                node.playSpecialForgePop()
+                spawnForgeGlow(at: point(for: item.position))
+            }
+        }
+        if sensoryFeedbackEnabled {
+            HapticManager.shared.playTrainerUnlocked()
+            SoundSynthEngine.shared.playMagicCombo(isUltimate: false)
+        }
+    }
+
+    func trainerTriggerBombParty() {
+        guard !isAnimating, !isInputLocked else { return }
+        clearSelection(animated: false)
+        clearHint()
+        let converted = board.triggerBombParty(count: 6)
+        for (idx, item) in converted.enumerated() {
+            let delay = Double(idx) * 0.045
+            run(SKAction.sequence([
+                SKAction.wait(forDuration: delay),
+                SKAction.run { [weak self] in
+                    guard let self = self,
+                          let node = self.tileNodes[item.position.row][item.position.col] else { return }
+                    node.updateAppearance(color: item.tile.color, special: item.tile.special)
+                    node.playSpecialForgePop()
+                    self.spawnForgeGlow(at: self.point(for: item.position))
+                    if self.sensoryFeedbackEnabled {
+                        HapticManager.shared.playFoilCrack(shattered: false)
+                        SoundSynthEngine.shared.playComboPop(comboIndex: idx + 1)
+                    }
+                }
+            ]))
+        }
+    }
+
     // MARK: - Board Layout & Visual Sync
 
     private func layoutBoardAndRebuildIfNeeded() {
@@ -429,23 +498,23 @@ final class GameScene: SKScene {
     private func rebuildBoardFrame() {
         boardFrameNode.removeAllChildren()
 
-        // Outer recessed matte obsidian surface with crisp ultra-fine dark-gold frame
-        let pad: CGFloat = 7.0
+        // Frosted smoked dark-glass tray over midnight canvas (#0D0F16)
+        let pad: CGFloat = 8.0
         let outerRect = boardRect.insetBy(dx: -pad, dy: -pad)
 
-        let backing = SKShapeNode(rect: outerRect, cornerRadius: 14.0)
-        backing.fillColor = UIColor(red: 0x10 / 255.0, green: 0x10 / 255.0, blue: 0x13 / 255.0, alpha: 1.0)
-        backing.strokeColor = UIColor(red: 0xD4 / 255.0, green: 0xAF / 255.0, blue: 0x37 / 255.0, alpha: 0.42)
+        let backing = SKShapeNode(rect: outerRect, cornerRadius: 16.0)
+        backing.fillColor = UIColor(red: 0x12 / 255.0, green: 0x16 / 255.0, blue: 0x22 / 255.0, alpha: 0.90)
+        backing.strokeColor = UIColor.white.withAlphaComponent(0.14)
         backing.lineWidth = 1.15
         backing.zPosition = 0
         boardFrameNode.addChild(backing)
 
         // Breathing luminous champagne-gold border for GOLDEN FEVER state
-        let feverBorder = SKShapeNode(rect: outerRect, cornerRadius: 14.0)
+        let feverBorder = SKShapeNode(rect: outerRect, cornerRadius: 16.0)
         feverBorder.fillColor = .clear
-        feverBorder.strokeColor = UIColor(red: 0.97, green: 0.87, blue: 0.54, alpha: 1.0)
+        feverBorder.strokeColor = UIColor(red: 0.98, green: 0.88, blue: 0.56, alpha: 1.0)
         feverBorder.lineWidth = 2.0
-        feverBorder.glowWidth = 6.5
+        feverBorder.glowWidth = 7.0
         feverBorder.blendMode = .add
         feverBorder.alpha = 0.0
         feverBorder.zPosition = 3
@@ -453,18 +522,19 @@ final class GameScene: SKScene {
         self.feverGlowBorder = feverBorder
         applyFeverBorderState(animated: false)
 
-        // Subtle inner hairline frame
-        let innerBorder = SKShapeNode(rect: boardRect.insetBy(dx: -2.0, dy: -2.0), cornerRadius: 10.0)
+        // Subtle inner glass reflection hairline
+        let innerBorder = SKShapeNode(rect: boardRect.insetBy(dx: -2.0, dy: -2.0), cornerRadius: 12.0)
         innerBorder.fillColor = .clear
-        innerBorder.strokeColor = UIColor(red: 0xD4 / 255.0, green: 0xAF / 255.0, blue: 0x37 / 255.0, alpha: 0.16)
+        innerBorder.strokeColor = UIColor.white.withAlphaComponent(0.06)
         innerBorder.lineWidth = 0.75
         innerBorder.zPosition = 1
         boardFrameNode.addChild(innerBorder)
 
-        // Subtle alternating obsidian cell wells for clean 8x8 visual rhythm
-        let evenWell = UIColor(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x18 / 255.0, alpha: 1.0)
-        let oddWell = UIColor(red: 0x18 / 255.0, green: 0x18 / 255.0, blue: 0x1D / 255.0, alpha: 1.0)
-        let cellInset: CGFloat = 1.5
+        // Translucent frosted dark-glass alternating grid wells so colorful jellies visually float
+        let evenWell = UIColor(red: 0x17 / 255.0, green: 0x1C / 255.0, blue: 0x2B / 255.0, alpha: 0.72)
+        let oddWell = UIColor(red: 0x1C / 255.0, green: 0x22 / 255.0, blue: 0x35 / 255.0, alpha: 0.66)
+        let glassStroke = UIColor.white.withAlphaComponent(0.055)
+        let cellInset: CGFloat = 1.6
 
         for r in 0..<board.rows {
             for c in 0..<board.cols {
@@ -472,11 +542,12 @@ final class GameScene: SKScene {
                 let wellSide = tileSize - cellInset * 2.0
                 let well = SKShapeNode(
                     rectOf: CGSize(width: wellSide, height: wellSide),
-                    cornerRadius: 7.0
+                    cornerRadius: 9.0
                 )
                 well.position = center
                 well.fillColor = (r + c).isMultiple(of: 2) ? evenWell : oddWell
-                well.strokeColor = .clear
+                well.strokeColor = glassStroke
+                well.lineWidth = 0.65
                 well.zPosition = 2
                 boardFrameNode.addChild(well)
             }
@@ -615,6 +686,14 @@ final class GameScene: SKScene {
             return
         }
 
+        // Trainer Paint-to-Transform Mode: tap any tile to morph it in place without moving.
+        let activePaint = TrainerState.shared.paintMode
+        if activePaint != .off {
+            clearSelection(animated: false)
+            applyTrainerPaint(mode: activePaint, at: pos, node: node)
+            return
+        }
+
         touchStartPos = pos
         touchStartPoint = location
         didTriggerSwipeFromDrag = false
@@ -623,9 +702,38 @@ final class GameScene: SKScene {
         notifyTileSelected(pos)
     }
 
+    private func applyTrainerPaint(mode: TrainerPaintMode, at pos: GridPos, node: TileNode) {
+        let targetSpecial: SpecialType
+        switch mode {
+        case .off:
+            return
+        case .striped:
+            targetSpecial = Bool.random() ? .stripedH : .stripedV
+        case .bomb:
+            targetSpecial = .bomb
+        case .magicCore:
+            targetSpecial = .magicCore
+        case .hyperNova:
+            targetSpecial = .hyperNova
+        }
+
+        guard let updated = board.setSpecial(targetSpecial, at: pos) else { return }
+        node.updateAppearance(color: updated.color, special: updated.special)
+        node.playSpecialForgePop()
+        spawnForgeGlow(at: point(for: pos))
+        if targetSpecial == .hyperNova {
+            spawnRainbowShockwave(at: point(for: pos), maxRadius: tileSize * 1.4)
+        }
+        if sensoryFeedbackEnabled {
+            HapticManager.shared.playFoilCrack(shattered: false)
+            SoundSynthEngine.shared.playComboPop(comboIndex: 4)
+        }
+    }
+
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !isAnimating,
               !isInputLocked,
+              TrainerState.shared.paintMode == .off,
               !didTriggerSwipeFromDrag,
               let startPos = touchStartPos,
               let touch = touches.first else { return }
@@ -657,7 +765,7 @@ final class GameScene: SKScene {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !isAnimating, !isInputLocked else {
+        guard !isAnimating, !isInputLocked, TrainerState.shared.paintMode == .off else {
             touchStartPos = nil
             didTriggerSwipeFromDrag = false
             return
@@ -719,7 +827,13 @@ final class GameScene: SKScene {
         let pointA = point(for: from)
         let pointB = point(for: to)
 
-        let result = board.performSwap(from: from, to: to, autoShuffleOnDeadlock: true)
+        board.activeColorCount = TrainerState.shared.threeColorFrenzy ? 3 : TileColor.allCases.count
+        let result = board.performSwap(
+            from: from,
+            to: to,
+            autoShuffleOnDeadlock: true,
+            allowForcedFreeSwap: TrainerState.shared.forceFreeMove
+        )
 
         if !result.isValid {
             notifyInvalidSwap(from: from, to: to)
@@ -735,9 +849,6 @@ final class GameScene: SKScene {
             return
         }
 
-        moveCount += 1
-        notifySwap(from: from, to: to)
-
         // Commit node swap positions in tracking grid
         tileNodes[from.row][from.col] = nodeB
         tileNodes[to.row][to.col] = nodeA
@@ -746,6 +857,28 @@ final class GameScene: SKScene {
 
         nodeA.zPosition = 34
         nodeB.zPosition = 26
+
+        if result.isForcedFreeMove {
+            // Forced free swap: silky swap without deducting a move or triggering waves.
+            if sensoryFeedbackEnabled {
+                HapticManager.shared.playValidSwap()
+                SoundSynthEngine.shared.playSwap()
+            }
+            callbacks.onForcedFreeSwap?(from, to)
+
+            nodeB.playSwapOvershoot(to: pointA, duration: 0.14)
+            nodeA.playSwapOvershoot(to: pointB, duration: 0.14) { [weak self] in
+                guard let self = self else { return }
+                nodeA.zPosition = 20
+                nodeB.zPosition = 20
+                self.isAnimating = false
+                self.lastInteractionTime = self.lastSceneTime
+            }
+            return
+        }
+
+        moveCount += 1
+        notifySwap(from: from, to: to)
 
         nodeB.playSwapOvershoot(to: pointA, duration: 0.14)
         nodeA.playSwapOvershoot(to: pointB, duration: 0.14) { [weak self] in
@@ -1017,7 +1150,7 @@ final class GameScene: SKScene {
                 let expand = SKAction.scale(to: 1.08, duration: 0.13)
                 expand.timingMode = .easeOut
                 let settle = SKAction.scale(to: 1.0, duration: 0.08)
-                node.run(SKAction.sequence([SKAction.wait(forDuration: delay), shrink, swapTex, expand, settle]))
+                node.bodyNode.run(SKAction.sequence([SKAction.wait(forDuration: delay), shrink, swapTex, expand, settle]))
             }
         }
 
@@ -1049,12 +1182,14 @@ final class GameScene: SKScene {
         }
     }
 
-    // MARK: - Luxury Monochrome & Gold VFX
+    // MARK: - Translucent Jelly & Prismatic VFX
 
     private func shakeAmplitude(for detonations: [DetonationEvent], comboIndex: Int) -> CGFloat {
         var amp: CGFloat = comboIndex >= 3 ? 3.2 : 2.6
         for event in detonations {
             switch event.kind {
+            case .hyperNova:
+                amp = max(amp, 8.6)
             case .comboMagicMagic:
                 amp = max(amp, 7.2)
             case .comboBombBomb, .comboStripedBomb, .comboMagicBomb, .comboMagicStriped:
@@ -1099,7 +1234,7 @@ final class GameScene: SKScene {
             spawnGeometricBurst(at: centerPt, count: 14, heavy: true)
 
         case .magicCore:
-            spawnShockwaveRing(at: centerPt, maxRadius: tileSize * 1.4, lineWidth: 2.6)
+            spawnRainbowShockwave(at: centerPt, maxRadius: tileSize * 1.6)
             for targetPos in event.affectedPositions where targetPos != event.center {
                 spawnEnergyArc(from: centerPt, to: point(for: targetPos))
             }
@@ -1127,15 +1262,88 @@ final class GameScene: SKScene {
             spawnGeometricBurst(at: centerPt, count: 24, heavy: true)
 
         case .comboMagicStriped(_, let transformed), .comboMagicBomb(_, let transformed):
-            spawnShockwaveRing(at: centerPt, maxRadius: tileSize * 1.8, lineWidth: 3.2)
+            spawnRainbowShockwave(at: centerPt, maxRadius: tileSize * 2.1)
             for targetPos in transformed {
                 spawnEnergyArc(from: centerPt, to: point(for: targetPos))
             }
 
         case .comboMagicMagic:
-            spawnShockwaveRing(at: centerPt, maxRadius: boardRect.width * 0.92, lineWidth: 5.5)
-            spawnShockwaveRing(at: centerPt, maxRadius: boardRect.width * 0.62, lineWidth: 3.0)
-            spawnGeometricBurst(at: centerPt, count: 30, heavy: true)
+            spawnRainbowShockwave(at: centerPt, maxRadius: boardRect.width * 0.95)
+            spawnShockwaveRing(at: centerPt, maxRadius: boardRect.width * 0.65, lineWidth: 3.5)
+            spawnPrismaticBurst(at: centerPt, count: 34)
+
+        case .hyperNova:
+            // Full-screen rainbow prism nuclear shockwave
+            spawnRainbowShockwave(at: centerPt, maxRadius: boardRect.width * 1.18)
+            spawnShockwaveRing(at: centerPt, maxRadius: boardRect.width * 0.96, lineWidth: 6.0)
+            spawnPrismaticBurst(at: centerPt, count: 44)
+        }
+    }
+
+    private func spawnRainbowShockwave(at center: CGPoint, maxRadius: CGFloat) {
+        let palette: [UIColor] = [
+            UIColor.white,
+            UIColor(red: 1.00, green: 0.23, blue: 0.42, alpha: 0.96),
+            UIColor(red: 1.00, green: 0.71, blue: 0.13, alpha: 0.96),
+            UIColor(red: 0.16, green: 0.90, blue: 0.61, alpha: 0.96),
+            UIColor(red: 0.18, green: 0.77, blue: 1.00, alpha: 0.96),
+            UIColor(red: 0.74, green: 0.42, blue: 1.00, alpha: 0.96)
+        ]
+
+        let baseRadius: CGFloat = 18.0
+        for (idx, hue) in palette.enumerated() {
+            let ring = SKShapeNode(circleOfRadius: baseRadius)
+            ring.position = center
+            ring.fillColor = .clear
+            ring.strokeColor = hue
+            ring.lineWidth = idx == 0 ? 5.5 : 3.4
+            ring.glowWidth = 4.5
+            ring.blendMode = .add
+            ring.alpha = 0.0
+            ring.zPosition = 74 - CGFloat(idx)
+            vfxLayer.addChild(ring)
+
+            let delay = Double(idx) * 0.026
+            let targetScale = (maxRadius * (1.0 - CGFloat(idx) * 0.05)) / baseRadius
+            let expand = SKAction.scale(to: targetScale, duration: 0.34)
+            expand.timingMode = .easeOut
+            let fade = SKAction.sequence([
+                SKAction.fadeAlpha(to: 1.0, duration: 0.04),
+                SKAction.fadeAlpha(to: 0.0, duration: 0.30)
+            ])
+            ring.run(SKAction.sequence([
+                SKAction.wait(forDuration: delay),
+                SKAction.group([expand, fade]),
+                SKAction.removeFromParent()
+            ]))
+        }
+    }
+
+    private func spawnPrismaticBurst(at center: CGPoint, count: Int) {
+        let rainbow = TextureFactory.shared.rainbowSparkTextures
+        guard !rainbow.isEmpty else { return }
+        for i in 0..<count {
+            let tex = rainbow[i % rainbow.count]
+            let shard = SKSpriteNode(texture: tex)
+            shard.setScale(CGFloat.random(in: 0.75...1.45))
+            shard.position = center
+            shard.zPosition = 76
+            shard.blendMode = .add
+            vfxLayer.addChild(shard)
+
+            let angle = CGFloat.random(in: 0..<(CGFloat.pi * 2.0))
+            let dist = CGFloat.random(in: 45.0...(boardRect.width * 0.56))
+            let duration = TimeInterval.random(in: 0.34...0.56)
+
+            let move = SKAction.moveBy(x: cos(angle) * dist, y: sin(angle) * dist, duration: duration)
+            move.timingMode = .easeOut
+            let spin = SKAction.rotate(byAngle: CGFloat.random(in: -6.0...6.0), duration: duration)
+            let fade = SKAction.group([
+                SKAction.scale(to: 0.08, duration: duration),
+                SKAction.fadeAlpha(to: 0.0, duration: duration)
+            ])
+            fade.timingMode = .easeIn
+            shard.run(SKAction.sequence([SKAction.group([move, spin, fade]), SKAction.removeFromParent()]))
         }
     }
 
@@ -1336,6 +1544,7 @@ final class GameScene: SKScene {
     private func dominantDetonationKind(in detonations: [DetonationEvent]) -> DetonationEvent.Kind? {
         func priority(_ kind: DetonationEvent.Kind) -> Int {
             switch kind {
+            case .hyperNova: return 110
             case .comboMagicMagic: return 100
             case .comboMagicBomb, .comboMagicStriped: return 90
             case .comboBombBomb, .comboStripedBomb: return 80

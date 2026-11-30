@@ -8,6 +8,7 @@ struct HomeView: View {
     let onOpenSettings: () -> Void
 
     @State private var showLevelPicker: Bool = false
+    @State private var showTrainerUnlockedToast: Bool = false
 
     var body: some View {
         ZStack {
@@ -204,7 +205,48 @@ struct HomeView: View {
                     .frame(height: 36)
 
                 ByYixinWatermark(style: .staticFooter)
-                    .padding(.bottom, 14)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 18)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if TrainerState.shared.registerSecretWatermarkTap() {
+                            HapticManager.shared.playTrainerUnlocked()
+                            SoundSynthEngine.shared.playMagicCombo(isUltimate: false)
+                            showTrainerUnlockedToast = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                                showTrainerUnlockedToast = false
+                            }
+                        }
+                    }
+                    .padding(.bottom, 8)
+            }
+
+            if showTrainerUnlockedToast {
+                VStack {
+                    HStack(spacing: 8) {
+                        Text("⚡")
+                        Text("内置修改器已解锁 · 局内右上角点击 ⚡ 开启")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .tracking(1.2)
+                            .foregroundColor(NoirTheme.ivoryWhite)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Capsule().fill(NoirTheme.background.opacity(0.76)))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(NoirTheme.rainbowGradient, lineWidth: 0.9)
+                            .opacity(0.75)
+                    )
+                    .padding(.top, 58)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
             }
 
             if showLevelPicker {
@@ -213,6 +255,7 @@ struct HomeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.22), value: showLevelPicker)
+        .animation(.easeInOut(duration: 0.28), value: showTrainerUnlockedToast)
     }
 
     private var emblemView: some View {

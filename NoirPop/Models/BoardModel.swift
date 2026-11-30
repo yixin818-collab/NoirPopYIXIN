@@ -29,6 +29,16 @@ final class BoardModel {
     private(set) var tiles: [[Tile?]]
     private(set) var foils: [[CellFoil]]
 
+    /// Number of tile colors used when spawning new falling tiles (default 5; Trainer sets 3 for 3-Color Frenzy).
+    var activeColorCount: Int = TileColor.allCases.count {
+        didSet {
+            let clamped = min(max(activeColorCount, 3), TileColor.allCases.count)
+            if clamped != activeColorCount {
+                activeColorCount = clamped
+            }
+        }
+    }
+
     private var rng: AnyRNG
 
     // MARK: - Initializers
@@ -128,7 +138,7 @@ final class BoardModel {
 
     /// Checks whether swapping two tiles triggers a direct special interaction without requiring a 3-match.
     func isDirectSpecialSwap(_ a: Tile, _ b: Tile) -> Bool {
-        if a.special == .magicCore || b.special == .magicCore {
+        if a.special.isWildCore || b.special.isWildCore {
             return true
         }
         return a.special.isSpecial && b.special.isSpecial
@@ -431,7 +441,8 @@ final class BoardModel {
     func performSwap(
         from: GridPos,
         to: GridPos,
-        autoShuffleOnDeadlock: Bool = true
+        autoShuffleOnDeadlock: Bool = true,
+        allowForcedFreeSwap: Bool = false
     ) -> SwapResult {
         guard from.isValid(rows: rows, cols: cols),
               to.isValid(rows: rows, cols: cols),
@@ -460,6 +471,17 @@ final class BoardModel {
         } else {
             let initialMatches = MatchDetector.detectMatches(in: tiles, swapContext: swapMove)
             guard !initialMatches.isEmpty else {
+                if allowForcedFreeSwap {
+                    // Trainer Forced Free Move: keep swapped positions without consuming a move.
+                    return SwapResult(
+                        isValid: true,
+                        from: from,
+                        to: to,
+                        waves: [],
+                        didAutoShuffle: false,
+                        isForcedFreeMove: true
+                    )
+                }
                 // Revert invalid swap cleanly.
                 tiles[from.row][from.col] = originTile
                 tiles[to.row][to.col] = destTile
@@ -494,6 +516,68 @@ final class BoardModel {
             waves: waves,
             didAutoShuffle: didAutoShuffle
         )
+    }
+
+    // MARK: - Trainer Mutations (Built-in Hidden Trainer)
+
+    /// Directly transforms the tile at `pos` into the specified special type in place.
+    @discardableResult
+    func setSpecial(_ special: SpecialType, at pos: GridPos) -> Tile? {
+        guard pos.isValid(rows: rows, cols: cols), var tile = tiles[pos.row][pos.col] else {
+            return nil
+        }
+        tile.special = special
+        tiles[pos.row][pos.col] = tile
+        return tile
+    }
+
+    /// Drops a Hyper Nova prism core in the center region of the board.
+    @discardableResult
+    func dropHyperNovaAtCenter() -> (position: GridPos, tile: Tile)? {
+        let centerCandidates = [
+            GridPos(row: rows / 2 - 1, col: cols / 2 - 1),
+            GridPos(row: rows / 2 - 1, col: cols / 2),
+            GridPos(row: rows / 2, col: cols / 2 - 1),
+            GridPos(row: rows / 2, col: cols / 2)
+        ]
+        let chosen = centerCandidates.first(where: { tiles[$0.row][$0.col]?.special != .hyperNova })
+            ?? centerCandidates[0]
+        guard let updated = setSpecial(.hyperNova, at: chosen) else { return nil }
+        return (chosen, updated)
+    }
+
+    /// Drops two adjacent Magic Cores in the center of the board for instant dual-core combo testing.
+    @discardableResult
+    func dropDualMagicCoresAtCenter() -> [(position: GridPos, tile: Tile)] {
+        let p1 = GridPos(row: rows / 2 - 1, col: cols / 2 - 1)
+        let p2 = GridPos(row: rows / 2 - 1, col: cols / 2)
+        var result: [(GridPos, Tile)] = []
+        if let t1 = setSpecial(.magicCore, at: p1) { result.append((p1, t1)) }
+        if let t2 = setSpecial(.magicCore, at: p2) { result.append((p2, t2)) }
+        return result
+    }
+
+    /// Converts up to `count` random normal tiles on the board into striped or bomb specials.
+    @discardableResult
+    func triggerBombParty(count: Int = 6) -> [(position: GridPos, tile: Tile)] {
+        var candidates: [GridPos] = []
+        for r in 0..<rows {
+            for c in 0..<cols {
+                if let t = tiles[r][c], t.special == .none {
+                    candidates.append(GridPos(row: r, col: c))
+                }
+            }
+        }
+        fisherYatesShuffle(&candidates)
+        let choices: [SpecialType] = [.stripedH, .stripedV, .bomb]
+        var converted: [(GridPos, Tile)] = []
+        for pos in candidates.prefix(count) {
+            let special = randomElement(from: choices) ?? .bomb
+            if let updated = setSpecial(special, at: pos) {
+                converted.append((pos, updated))
+            }
+        }
+        return converted
     }
 
     // MARK: - Bonus Time Fireworks Support
@@ -575,7 +659,7 @@ final class BoardModel {
         return waves
     }
 
-    // MARK: - Wave Resolution: Direct Special Swaps (All 7 Combinations)
+    // MARK: - Wave Resolution: Direct Special Swaps (All Combinations + Hyper Nova)
 
     private func resolveSpecialComboWave(
         from: GridPos,
@@ -607,7 +691,25 @@ final class BoardModel {
         let sA = tileAtTo.special
         let sB = tileAtFrom.special
 
-        if sA == .magicCore && sB == .magicCore {
+        if sA == .hyperNova || sB == .hyperNova {
+            // Trainer Hyper Nova: 1-swipe full 8x8 nuclear wipe (every cell cleared once, all foils -1).
+            var allPositions: [GridPos] = []
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let pos = GridPos(row: r, col: c)
+                    allPositions.append(pos)
+                    clearedSet.insert(pos)
+                    triggered.insert(pos)
+                }
+            }
+            detonations.append(
+                DetonationEvent(
+                    center: to,
+                    kind: .hyperNova,
+                    affectedPositions: allPositions
+                )
+            )
+        } else if sA == .magicCore && sB == .magicCore {
             // Combo 1: magicCore + magicCore -> Full 8x8 board clear (each cell cleared once, foil -1).
             var allPositions: [GridPos] = []
             for r in 0..<rows {
@@ -922,7 +1024,7 @@ final class BoardModel {
                     for c in 0..<cols {
                         let pos = GridPos(row: r, col: c)
                         guard let other = tiles[r][c],
-                              other.special != .magicCore,
+                              !other.special.isWildCore,
                               other.color == targetColor else { continue }
                         affectedSet.insert(pos)
                         recordHit(pos, queue: &queue, triggered: &triggered, clearedSet: &clearedSet)
@@ -933,6 +1035,24 @@ final class BoardModel {
                         center: center,
                         kind: .magicCore(targetColor: targetColor),
                         affectedPositions: affectedSet.sorted()
+                    )
+                )
+
+            case .hyperNova:
+                var allPositions: [GridPos] = []
+                for r in 0..<rows {
+                    for c in 0..<cols {
+                        let pos = GridPos(row: r, col: c)
+                        allPositions.append(pos)
+                        clearedSet.insert(pos)
+                        triggered.insert(pos)
+                    }
+                }
+                detonations.append(
+                    DetonationEvent(
+                        center: center,
+                        kind: .hyperNova,
+                        affectedPositions: allPositions
                     )
                 )
             }
@@ -1088,7 +1208,7 @@ final class BoardModel {
                 let pos = GridPos(row: r, col: c)
                 guard !excluded.contains(pos),
                       let t = tiles[r][c],
-                      t.special != .magicCore else { continue }
+                      !t.special.isWildCore else { continue }
                 counts[t.color, default: 0] += 1
             }
         }
@@ -1102,7 +1222,8 @@ final class BoardModel {
 
     private func randomColor() -> TileColor {
         let all = TileColor.allCases
-        let index = Int(rng.next() % UInt64(all.count))
+        let poolCount = min(max(activeColorCount, 3), all.count)
+        let index = Int(rng.next() % UInt64(poolCount))
         return all[index]
     }
 

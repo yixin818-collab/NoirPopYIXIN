@@ -12,7 +12,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate minimalist luxury AppIcon (1024x1024)
+      - name: Generate v2.0 Glowing Prismatic Jelly AppIcon (1024x1024)
         run: |
           python3 - <<'PY'
           import json
@@ -36,26 +36,9 @@ jobs:
                   return hi
               return v
 
-          def smoothstep(edge0, edge1, x):
-              t = clamp((x - edge0) / (edge1 - edge0))
+          def smoothstep(e0, e1, x):
+              t = clamp((x - e0) / (e1 - e0))
               return t * t * (3.0 - 2.0 * t)
-
-          def gold_color(dx, dy):
-              # Diagonal brushed champagne-gold metallic gradient
-              t = clamp((dx + dy) / 760.0 * 0.5 + 0.5)
-              sheen = 0.5 + 0.5 * math.cos((dx - dy) * 0.011 + 0.35)
-              k = clamp(t * 0.78 + (1.0 - sheen) * 0.22)
-              if k < 0.45:
-                  u = k / 0.45
-                  r = 250.0 + (222.0 - 250.0) * u
-                  g = 232.0 + (190.0 - 232.0) * u
-                  b = 182.0 + (118.0 - 182.0) * u
-              else:
-                  u = (k - 0.45) / 0.55
-                  r = 222.0 + (152.0 - 222.0) * u
-                  g = 190.0 + (118.0 - 190.0) * u
-                  b = 118.0 + (56.0 - 118.0) * u
-              return r, g, b
 
           def blend(br, bg, bb, fr, fg, fb, alpha):
               if alpha <= 0.0:
@@ -65,124 +48,143 @@ jobs:
               inv = 1.0 - alpha
               return br * inv + fr * alpha, bg * inv + fg * alpha, bb * inv + fb * alpha
 
+          def add_glow(br, bg, bb, gr, gg, gb, strength):
+              return br + gr * strength, bg + gg * strength, bb + gb * strength
+
+          # Smooth 5-color prismatic jelly palette (raspberry -> amber -> mint -> glacier -> neon violet)
+          PRISM = [
+              (255.0, 59.0, 107.0),   # Raspberry Red
+              (255.0, 180.0, 34.0),   # Amber Gold-Orange
+              (42.0, 230.0, 155.0),   # Mint Lime
+              (46.0, 197.0, 255.0),   # Glacier Salt Blue
+              (188.0, 108.0, 255.0),  # Kyoho Neon Purple
+          ]
+
+          def prism_color(dx, dy):
+              # Smooth diagonal + angular prismatic jelly gradient
+              angle = math.atan2(dy, dx) + math.pi  # 0 .. 2*pi
+              u = (angle / (2.0 * math.pi) * 5.0 + 0.65) % 5.0
+              i0 = int(u) % 5
+              i1 = (i0 + 1) % 5
+              f = u - int(u)
+              f = f * f * (3.0 - 2.0 * f)
+              r0, g0, b0 = PRISM[i0]
+              r1, g1, b1 = PRISM[i1]
+              return r0 + (r1 - r0) * f, g0 + (g1 - g0) * f, b0 + (b1 - b0) * f
+
+          # Rounded rotated diamond SDF (rotated by 45 degrees: u = (dx+dy)/sqrt2, v = (dy-dx)/sqrt2)
+          INV_SQRT2 = 0.7071067811865475
+          def sd_rounded_diamond(dx, dy, half_side, radius):
+              u = abs(dx + dy) * INV_SQRT2
+              v = abs(dy - dx) * INV_SQRT2
+              qx = u - (half_side - radius)
+              qy = v - (half_side - radius)
+              mx = qx if qx > 0.0 else 0.0
+              my = qy if qy > 0.0 else 0.0
+              inside = qx if qx > qy else qy
+              if inside > 0.0:
+                  inside = 0.0
+              return math.hypot(mx, my) + inside - radius
+
           rows = []
-          aa = 1.8
-          inv_glow_denom = 1.0 / (2.0 * 310.0 * 310.0)
-          inv_vig_denom = 1.0 / (724.0 * 724.0)
+          aa = 2.0
+          inv_aura_denom = 1.0 / (2.0 * 240.0 * 240.0)
+          inv_vig_denom = 1.0 / (730.0 * 730.0)
 
           for y in range(SIZE):
               dy = y - CY
-              ay = abs(dy)
               dy2 = dy * dy
               row = bytearray(1 + SIZE * 3)
-              row[0] = 0  # PNG filter type None
+              row[0] = 0
               idx = 1
 
               for x in range(SIZE):
                   dx = x - CX
-                  ax = abs(dx)
-                  d = ax + ay
                   r2 = dx * dx + dy2
 
-                  # 1. Deep matte obsidian background with subtle warm center glow
-                  glow = math.exp(-r2 * inv_glow_denom)
+                  # 1. Deep midnight obsidian-navy canvas (#0D0F16) with soft chromatic ambient halo
                   vig = clamp(r2 * inv_vig_denom)
-                  r = 10.5 + 22.0 * glow - 3.5 * vig
-                  g = 10.5 + 19.5 * glow - 3.5 * vig
-                  b = 12.5 + 17.5 * glow - 4.0 * vig
+                  r = 14.0 - 4.0 * vig
+                  g = 16.0 - 5.0 * vig
+                  b = 25.0 - 7.0 * vig
 
-                  # 2. Outer champagne-gold hairline diamond (d = 388)
-                  outer_ring = 1.0 - smoothstep(2.6, 2.6 + aa, abs(d - 388.0))
-                  if outer_ring > 0.0:
-                      gr, gg, gb = gold_color(dx, dy)
-                      r, g, b = blend(r, g, b, gr, gg, gb, outer_ring * 0.72)
+                  pr, pg, pb = prism_color(dx, dy)
+                  aura = math.exp(-r2 * inv_aura_denom)
+                  r, g, b = add_glow(r, g, b, pr, pg, pb, aura * 0.24)
 
-                  # 3. Main faceted obsidian diamond (d <= 300)
-                  main_fill = 1.0 - smoothstep(296.0 - aa, 296.0 + aa, d)
-                  if main_fill > 0.0:
+                  # 2. Outer delicate frosted-glass diamond frame
+                  sd_frame = sd_rounded_diamond(dx, dy, 316.0, 56.0)
+                  frame_ring = 1.0 - smoothstep(2.2, 2.2 + aa, abs(sd_frame))
+                  if frame_ring > 0.0:
+                      r, g, b = blend(r, g, b, 245.0, 232.0, 200.0, frame_ring * 0.30)
+
+                  # 3. Main plump translucent glowing prismatic jelly diamond gem
+                  sd_gem = sd_rounded_diamond(dx, dy, 250.0, 62.0)
+                  gem_mask = 1.0 - smoothstep(-aa, aa, sd_gem)
+
+                  # Soft chromatic outer bloom hugging the jelly silhouette
+                  if sd_gem > -6.0 and sd_gem < 85.0:
+                      bloom = math.exp(-(max(0.0, sd_gem) ** 2) / (2.0 * 26.0 * 26.0))
+                      r, g, b = add_glow(r, g, b, pr, pg, pb, bloom * 0.32)
+
+                  if gem_mask > 0.0:
+                      # Translucent jelly interior: glowing luminous core -> rich saturated outer wall
+                      depth = clamp(-sd_gem / 235.0)
+                      core_light = math.exp(-r2 / (2.0 * 165.0 * 165.0))
+                      # Deepen toward rim, brighten & mix pearlescent translucency toward center
+                      jr = pr * (0.58 + 0.42 * depth) + 92.0 * core_light
+                      jg = pg * (0.58 + 0.42 * depth) + 92.0 * core_light
+                      jb = pb * (0.58 + 0.42 * depth) + 96.0 * core_light
+
+                      # Subtle 4-quadrant crystal facet contrast
                       if dx <= 0.0 and dy <= 0.0:
-                          fr, fg, fb = 37.0, 35.0, 40.0
-                      elif dx > 0.0 and dy <= 0.0:
-                          fr, fg, fb = 24.0, 23.0, 27.0
-                      elif dx <= 0.0 and dy > 0.0:
-                          fr, fg, fb = 20.0, 19.5, 23.5
-                      else:
-                          fr, fg, fb = 13.0, 13.0, 16.0
-                      # Soft inner elevation toward center
-                      lift = clamp(1.0 - d / 320.0) * 10.0
-                      r, g, b = blend(r, g, b, fr + lift, fg + lift * 0.92, fb + lift * 0.85, main_fill)
+                          jr += 16.0; jg += 16.0; jb += 18.0
+                      elif dx > 0.0 and dy > 0.0:
+                          jr *= 0.88; jg *= 0.88; jb *= 0.90
 
-                      # Delicate golden facet ridge lines along cardinal axes
-                      if d > 168.0 and d < 289.0:
-                          axis_dist = ax if ax < ay else ay
-                          ridge = 1.0 - smoothstep(1.2, 1.2 + aa, axis_dist)
-                          if ridge > 0.0:
-                              gr, gg, gb = gold_color(dx, dy)
-                              r, g, b = blend(r, g, b, gr, gg, gb, ridge * 0.55 * main_fill)
+                      r, g, b = blend(r, g, b, jr, jg, jb, gem_mask)
 
-                  # 4. Sculpted champagne-gold bevel frame on main diamond (d = 296)
-                  main_bevel = 1.0 - smoothstep(7.5, 7.5 + aa, abs(d - 296.0))
-                  if main_bevel > 0.0:
-                      gr, gg, gb = gold_color(dx, dy)
-                      # Subtle bright specular crest along outer edge of bevel
-                      crest = 1.0 - smoothstep(1.5, 4.5, abs(d - 299.0))
-                      r, g, b = blend(
-                          r, g, b,
-                          min(255.0, gr + 22.0 * crest),
-                          min(255.0, gg + 18.0 * crest),
-                          min(255.0, gb + 12.0 * crest),
-                          main_bevel,
-                      )
+                      # Bottom internal caustic refraction glow band
+                      if dy > 70.0:
+                          caustic = smoothstep(70.0, 170.0, dy) * (1.0 - smoothstep(170.0, 240.0, dy))
+                          caustic *= (1.0 - smoothstep(0.0, 175.0, abs(dx)))
+                          r, g, b = add_glow(r, g, b, pr + 90.0, pg + 90.0, pb + 90.0, caustic * 0.34 * gem_mask)
 
-                  # 5. Inner floating gold ring (d = 178) & obsidian moat
-                  moat = 1.0 - smoothstep(178.0 - aa, 178.0 + aa, d)
-                  if moat > 0.0:
-                      r, g, b = blend(r, g, b, 11.0, 11.0, 13.5, moat * 0.92)
+                      # Top glossy curved pure-white wet crescent highlight
+                      # Elliptical band shifted up-left inside upper crystal shoulder
+                      hx = (dx + 58.0) / 140.0
+                      hy = (dy + 135.0) / 56.0
+                      hd = math.hypot(hx, hy)
+                      crescent = (1.0 - smoothstep(0.70, 0.98, hd)) * smoothstep(-210.0, -110.0, dy)
+                      # Carve inner underside of crescent for authentic curved wet jelly gleam
+                      hx2 = (dx + 38.0) / 138.0
+                      hy2 = (dy + 98.0) / 56.0
+                      crescent *= smoothstep(0.68, 0.95, math.hypot(hx2, hy2))
+                      if crescent > 0.0:
+                          r, g, b = blend(r, g, b, 255.0, 255.0, 255.0, crescent * 0.80 * gem_mask)
 
-                  inner_ring = 1.0 - smoothstep(2.8, 2.8 + aa, abs(d - 178.0))
-                  if inner_ring > 0.0:
-                      gr, gg, gb = gold_color(dx, dy)
-                      r, g, b = blend(r, g, b, gr, gg, gb, inner_ring * 0.85)
+                      # Glossy wet pinpoint highlight dot on upper-right shoulder
+                      dot_d = math.hypot(dx - 92.0, dy + 112.0)
+                      dot_mask = 1.0 - smoothstep(14.0, 22.0, dot_d)
+                      if dot_mask > 0.0:
+                          r, g, b = blend(r, g, b, 255.0, 255.0, 255.0, dot_mask * 0.72 * gem_mask)
 
-                  # 6. Solitaire ivory/pearl-white faceted diamond (d <= 126)
-                  core_fill = 1.0 - smoothstep(126.0 - aa, 126.0 + aa, d)
-                  if core_fill > 0.0:
-                      if dx <= 0.0 and dy <= 0.0:
-                          wr, wg, wb = 251.0, 248.0, 240.0
-                      elif dx > 0.0 and dy <= 0.0:
-                          wr, wg, wb = 238.0, 232.0, 218.0
-                      elif dx <= 0.0 and dy > 0.0:
-                          wr, wg, wb = 228.0, 221.0, 205.0
-                      else:
-                          wr, wg, wb = 212.0, 203.0, 184.0
-                      r, g, b = blend(r, g, b, wr, wg, wb, core_fill)
+                      # Crisp white-gold inner translucent rim highlight
+                      rim = 1.0 - smoothstep(0.0, 9.0, abs(sd_gem + 5.0))
+                      if rim > 0.0:
+                          r, g, b = blend(r, g, b, 255.0, 252.0, 246.0, rim * 0.42 * gem_mask)
 
-                  # Gold bezel framing pearl-white core
-                  core_bevel = 1.0 - smoothstep(4.2, 4.2 + aa, abs(d - 126.0))
-                  if core_bevel > 0.0:
-                      gr, gg, gb = gold_color(dx, dy)
-                      r, g, b = blend(r, g, b, gr, gg, gb, core_bevel)
+                  # 4. Crisp luminous 4-point platinum star core at center
+                  ax = abs(dx)
+                  ay = abs(dy)
+                  star_val = (ax ** 0.58) + (ay ** 0.58)
+                  star_mask = 1.0 - smoothstep(13.8, 15.2, star_val)
+                  if star_mask > 0.0:
+                      r, g, b = blend(r, g, b, 255.0, 253.0, 248.0, star_mask * 0.94)
 
-                  # 7. Center obsidian jewel inlay (d <= 36) with gold rim
-                  center_jewel = 1.0 - smoothstep(34.0 - aa, 34.0 + aa, d)
-                  if center_jewel > 0.0:
-                      r, g, b = blend(r, g, b, 13.0, 13.0, 16.0, center_jewel)
-
-                  center_rim = 1.0 - smoothstep(2.4, 2.4 + aa, abs(d - 34.0))
-                  if center_rim > 0.0:
-                      gr, gg, gb = gold_color(dx, dy)
-                      r, g, b = blend(r, g, b, gr, gg, gb, center_rim)
-
-                  # 8. Four cardinal micro-diamond studs at outer diamond tips (388px)
-                  if (ax < 36.0 and abs(ay - 388.0) < 36.0) or (ay < 36.0 and abs(ax - 388.0) < 36.0):
-                      d_stud = min(ax + abs(ay - 388.0), ay + abs(ax - 388.0))
-                      stud_gold = 1.0 - smoothstep(22.0 - aa, 22.0 + aa, d_stud)
-                      if stud_gold > 0.0:
-                          gr, gg, gb = gold_color(dx, dy)
-                          r, g, b = blend(r, g, b, gr, gg, gb, stud_gold)
-                      stud_white = 1.0 - smoothstep(10.0 - aa, 10.0 + aa, d_stud)
-                      if stud_white > 0.0:
-                          r, g, b = blend(r, g, b, 248.0, 244.0, 234.0, stud_white)
+                  # Soft white-gold halo directly behind star core
+                  star_glow = math.exp(-r2 / (2.0 * 62.0 * 62.0))
+                  r, g, b = add_glow(r, g, b, 255.0, 250.0, 236.0, star_glow * 0.35)
 
                   row[idx] = int(clamp(r, 0.0, 255.0) + 0.5)
                   row[idx + 1] = int(clamp(g, 0.0, 255.0) + 0.5)
@@ -196,7 +198,7 @@ jobs:
               crc = zlib.crc32(data, crc) & 0xFFFFFFFF
               return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
-          ihdr = struct.pack(">IIBBBBB", SIZE, SIZE, 8, 2, 0, 0, 0)  # 8-bit opaque RGB
+          ihdr = struct.pack(">IIBBBBB", SIZE, SIZE, 8, 2, 0, 0, 0)
           idat = zlib.compress(b"".join(rows), level=6)
           png_bytes = (
               b"\x89PNG\r\n\x1a\n"
@@ -237,7 +239,7 @@ jobs:
               json.dump(appicon_contents, f, indent=2)
               f.write("\n")
 
-          print(f"Generated {icon_path} ({len(png_bytes)} bytes)")
+          print(f"Generated v2.0 {icon_path} ({len(png_bytes)} bytes)")
           PY
 
       - name: Install XcodeGen

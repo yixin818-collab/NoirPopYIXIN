@@ -154,7 +154,7 @@ final class GameSessionController: ObservableObject {
     private func handleValidSwapStarted() {
         turnStartedInFever = isFeverActive
         currentCombo = 0
-        if case .campaign = mode, remainingMoves > 0 {
+        if case .campaign = mode, remainingMoves > 0, !TrainerState.shared.infiniteMoves {
             remainingMoves -= 1
         }
     }
@@ -320,7 +320,8 @@ final class GameSessionController: ObservableObject {
              .comboBombBomb,
              .comboMagicStriped,
              .comboMagicBomb,
-             .comboMagicMagic:
+             .comboMagicMagic,
+             .hyperNova:
             return true
         case .stripedH, .stripedV, .bomb, .magicCore:
             return false
@@ -329,12 +330,14 @@ final class GameSessionController: ObservableObject {
 }
 
 /// Complete in-game screen with safe-area luxury HUD, slender Golden Fever charge line,
-/// 120Hz SpriteKit board, discreet board-edge `by.YIXIN` engraving, and overlays.
+/// 120Hz SpriteKit board, hidden Trainer ⚡ entry, discreet board-edge `by.YIXIN` engraving, and overlays.
 struct GameView: View {
     @StateObject private var session: GameSessionController
+    @ObservedObject private var trainer = TrainerState.shared
     let onReturnHome: () -> Void
 
     @State private var showSettings: Bool = false
+    @State private var showTrainer: Bool = false
 
     init(mode: GameMode, onReturnHome: @escaping () -> Void) {
         _session = StateObject(wrappedValue: GameSessionController(mode: mode))
@@ -347,7 +350,7 @@ struct GameView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 10) {
-                // Top Header Bar (with right-side Highlight Flash `by.YIXIN` & Settings button)
+                // Top Header Bar (with Highlight Flash `by.YIXIN`, hidden ⚡ Trainer button, and Settings button)
                 topBar
                     .padding(.horizontal, 18)
                     .padding(.top, 6)
@@ -355,6 +358,13 @@ struct GameView: View {
                 // Minimalist Monospaced HUD Strip
                 hudStrip
                     .padding(.horizontal, 18)
+
+                // Paint-to-Transform Active Status Strip (when Trainer Paint Mode is enabled)
+                if trainer.paintMode != .off {
+                    paintModeBanner
+                        .padding(.horizontal, 20)
+                        .transition(.opacity)
+                }
 
                 // Slender Champagne-Gold Fever / Bonus Time Charge Line directly above the board
                 feverBarSection
@@ -375,12 +385,29 @@ struct GameView: View {
                     .padding(.bottom, 8)
             }
 
+            if showTrainer {
+                TrainerOverlayView(
+                    trainer: trainer,
+                    onClose: { showTrainer = false },
+                    onDropHyperNova: { session.scene.trainerDropHyperNova() },
+                    onDropDualMagicCores: { session.scene.trainerDropDualMagicCores() },
+                    onTriggerBombParty: { session.scene.trainerTriggerBombParty() }
+                )
+                .transition(.opacity)
+            }
+
             if showSettings {
                 SettingsModalView(
                     isInGame: true,
                     onClose: { showSettings = false },
-                    onRestart: { session.restartCurrentSession() },
-                    onReturnHome: onReturnHome
+                    onRestart: {
+                        trainer.paintMode = .off
+                        session.restartCurrentSession()
+                    },
+                    onReturnHome: {
+                        trainer.paintMode = .off
+                        onReturnHome()
+                    }
                 )
                 .transition(.opacity)
             }
@@ -388,19 +415,76 @@ struct GameView: View {
             if let outcome = session.campaignOutcome {
                 ResultOverlayView(
                     outcome: outcome,
-                    onNextLevel: { session.advanceToNextCampaignLevel() },
-                    onReplay: { session.restartCurrentSession() },
-                    onReturnHome: onReturnHome
+                    onNextLevel: {
+                        trainer.paintMode = .off
+                        session.advanceToNextCampaignLevel()
+                    },
+                    onReplay: {
+                        trainer.paintMode = .off
+                        session.restartCurrentSession()
+                    },
+                    onReturnHome: {
+                        trainer.paintMode = .off
+                        onReturnHome()
+                    }
                 )
                 .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.22), value: showSettings)
+        .animation(.easeInOut(duration: 0.22), value: showTrainer)
+        .animation(.easeInOut(duration: 0.20), value: trainer.paintMode)
         .animation(.easeInOut(duration: 0.28), value: session.campaignOutcome != nil)
+        .onChange(of: trainer.threeColorFrenzy) { enabled in
+            session.scene.setThreeColorFrenzy(enabled)
+        }
+        .onDisappear {
+            trainer.paintMode = .off
+        }
+    }
+
+    private var paintModeBanner: some View {
+        HStack(spacing: 8) {
+            Text("⚡ 点击方块变身：\(trainer.paintMode.activeBannerTitle)")
+                .font(.system(size: 11, weight: .medium))
+                .tracking(1.0)
+                .foregroundColor(NoirTheme.ivoryWhite)
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                HapticManager.shared.playTileSelect()
+                trainer.paintMode = .off
+            } label: {
+                Text("退出")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .tracking(1.2)
+                    .foregroundColor(NoirTheme.background)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(NoirTheme.champagneGold)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(NoirTheme.rainbowGradient, lineWidth: 0.85)
+                .opacity(0.70)
+        )
     }
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.headerTitle)
                     .font(.system(size: 14, weight: .light, design: .serif))
@@ -417,7 +501,32 @@ struct GameView: View {
 
             // Highlight flash `by.YIXIN` (right side of top banner, 1.4s sweep, 15s cooldown)
             ByYixinHighlightFlash(isVisible: session.isHighlightWatermarkVisible)
-                .padding(.trailing, 4)
+                .padding(.trailing, 2)
+
+            // Hidden Trainer Floating ⚡ Button (visible only once unlocked & enabled)
+            if trainer.isUnlocked && trainer.isFloatingButtonVisible {
+                Button {
+                    HapticManager.shared.playTileSelect()
+                    SoundSynthEngine.shared.playSelect()
+                    showTrainer = true
+                } label: {
+                    Text("⚡")
+                        .font(.system(size: 14))
+                        .frame(width: 36, height: 36)
+                        .background(
+                            Circle()
+                                .fill(Color.white.opacity(trainer.paintMode != .off ? 0.14 : 0.05))
+                        )
+                        .overlay(
+                            Circle()
+                                .stroke(NoirTheme.rainbowGradient, lineWidth: 0.85)
+                                .opacity(trainer.paintMode != .off ? 0.95 : 0.55)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(session.isBonusTimeActive)
+                .opacity(session.isBonusTimeActive ? 0.35 : 0.88)
+            }
 
             Button {
                 HapticManager.shared.playTileSelect()
@@ -430,7 +539,7 @@ struct GameView: View {
                     .frame(width: 36, height: 36)
                     .background(
                         Circle()
-                            .fill(Color.white.opacity(0.03))
+                            .fill(Color.white.opacity(0.04))
                     )
                     .overlay(
                         Circle()
@@ -449,9 +558,9 @@ struct GameView: View {
             switch session.mode {
             case .campaign:
                 hudCard(
-                    label: "剩余步数",
-                    value: "\(session.remainingMoves)",
-                    accent: session.remainingMoves <= 5 && !session.isBonusTimeActive
+                    label: trainer.infiniteMoves ? "步数锁定" : "剩余步数",
+                    value: trainer.infiniteMoves ? "∞" : "\(session.remainingMoves)",
+                    accent: !trainer.infiniteMoves && session.remainingMoves <= 5 && !session.isBonusTimeActive
                 )
                 hudCard(
                     label: session.isFeverActive ? "分数 · 2×" : "分数",

@@ -2,15 +2,15 @@ import SpriteKit
 import SwiftUI
 import UIKit
 
-/// Shared minimalist monochrome & champagne-gold design tokens for NOIR POP.
+/// Shared NOIR POP v2.0 midnight dark-glass & champagne-gold design tokens.
 enum NoirTheme {
-    static let background = Color(red: 0x0B / 255.0, green: 0x0B / 255.0, blue: 0x0D / 255.0)
-    static let surface = Color(red: 0x13 / 255.0, green: 0x13 / 255.0, blue: 0x17 / 255.0)
+    static let background = Color(red: 0x0D / 255.0, green: 0x0F / 255.0, blue: 0x16 / 255.0)
+    static let surface = Color(red: 0x14 / 255.0, green: 0x18 / 255.0, blue: 0x24 / 255.0)
     static let champagneLight = Color(red: 0xF4 / 255.0, green: 0xE0 / 255.0, blue: 0xAE / 255.0)
     static let champagneGold = Color(red: 0xD4 / 255.0, green: 0xAF / 255.0, blue: 0x37 / 255.0)
     static let champagneDeep = Color(red: 0x9A / 255.0, green: 0x79 / 255.0, blue: 0x26 / 255.0)
     static let ivoryWhite = Color(red: 0xF5 / 255.0, green: 0xF2 / 255.0, blue: 0xEA / 255.0)
-    static let mutedSlate = Color(red: 0x8E / 255.0, green: 0x8E / 255.0, blue: 0x98 / 255.0)
+    static let mutedSlate = Color(red: 0x8E / 255.0, green: 0x94 / 255.0, blue: 0xA6 / 255.0)
 
     static var goldGradient: LinearGradient {
         LinearGradient(
@@ -23,6 +23,20 @@ enum NoirTheme {
     static var goldHorizontalGradient: LinearGradient {
         LinearGradient(
             colors: [champagneDeep, champagneLight, champagneGold],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    static var rainbowGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color(red: 1.00, green: 0.23, blue: 0.42),
+                Color(red: 1.00, green: 0.71, blue: 0.13),
+                Color(red: 0.16, green: 0.90, blue: 0.61),
+                Color(red: 0.18, green: 0.77, blue: 1.00),
+                Color(red: 0.74, green: 0.42, blue: 1.00)
+            ],
             startPoint: .leading,
             endPoint: .trailing
         )
@@ -161,7 +175,7 @@ struct SpriteKitBoardView: UIViewRepresentable {
         skView.preferredFramesPerSecond = 120
         skView.ignoresSiblingOrder = true
         skView.allowsTransparency = false
-        skView.backgroundColor = UIColor(red: 0x0B / 255.0, green: 0x0B / 255.0, blue: 0x0D / 255.0, alpha: 1.0)
+        skView.backgroundColor = UIColor(red: 0x0D / 255.0, green: 0x0F / 255.0, blue: 0x16 / 255.0, alpha: 1.0)
         skView.presentScene(scene)
         return skView
     }

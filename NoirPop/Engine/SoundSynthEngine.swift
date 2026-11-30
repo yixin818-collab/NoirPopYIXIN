@@ -218,6 +218,11 @@ final class SoundSynthEngine {
         play(isUltimate ? ultimateComboBuffer : magicComboBuffer)
     }
 
+    func playHyperNova() {
+        play(ultimateComboBuffer)
+        play(heavyBombBuffer)
+    }
+
     func playDetonation(_ kind: DetonationEvent.Kind) {
         switch kind {
         case .stripedH, .stripedV:
@@ -233,6 +238,8 @@ final class SoundSynthEngine {
             playMagicCombo(isUltimate: false)
         case .comboMagicMagic:
             playMagicCombo(isUltimate: true)
+        case .hyperNova:
+            playHyperNova()
         }
     }
 

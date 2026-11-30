@@ -40,7 +40,7 @@ enum MatchDetector {
             var runLength = 0
             var lastColor: TileColor?
             for c in 0..<cols {
-                if let tile = grid[r][c], tile.special != .magicCore {
+                if let tile = grid[r][c], !tile.special.isWildCore {
                     if tile.color == lastColor {
                         runLength += 1
                         if runLength >= 3 { return true }
@@ -60,7 +60,7 @@ enum MatchDetector {
             var runLength = 0
             var lastColor: TileColor?
             for r in 0..<rows {
-                if let tile = grid[r][c], tile.special != .magicCore {
+                if let tile = grid[r][c], !tile.special.isWildCore {
                     if tile.color == lastColor {
                         runLength += 1
                         if runLength >= 3 { return true }
@@ -90,7 +90,7 @@ enum MatchDetector {
         for r in 0..<rows {
             var c = 0
             while c < cols {
-                guard let tile = grid[r][c], tile.special != .magicCore else {
+                guard let tile = grid[r][c], !tile.special.isWildCore else {
                     c += 1
                     continue
                 }
@@ -98,7 +98,7 @@ enum MatchDetector {
                 var end = c + 1
                 while end < cols,
                       let nextTile = grid[r][end],
-                      nextTile.special != .magicCore,
+                      !nextTile.special.isWildCore,
                       nextTile.color == color {
                     end += 1
                 }
@@ -114,7 +114,7 @@ enum MatchDetector {
         for c in 0..<cols {
             var r = 0
             while r < rows {
-                guard let tile = grid[r][c], tile.special != .magicCore else {
+                guard let tile = grid[r][c], !tile.special.isWildCore else {
                     r += 1
                     continue
                 }
@@ -122,7 +122,7 @@ enum MatchDetector {
                 var end = r + 1
                 while end < rows,
                       let nextTile = grid[end][c],
-                      nextTile.special != .magicCore,
+                      !nextTile.special.isWildCore,
                       nextTile.color == color {
                     end += 1
                 }

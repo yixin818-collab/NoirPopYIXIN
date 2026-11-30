@@ -10,7 +10,13 @@ enum BoardConstants {
     static let cols: Int = 8
 }
 
-/// The five luxury tile colors on the NOIR POP board.
+/// The five vivid translucent jelly tile colors on the NOIR POP v2.0 board
+/// (internal case names preserved for source compatibility):
+/// - `pearlWhite`    -> Raspberry Red (`#FF3B6B` -> `#C8184B`, heart emblem)
+/// - `obsidianBlack` -> Amber Gold-Orange (`#FFB422` -> `#E56B00`, diamond emblem)
+/// - `blackGold`     -> Mint Lime (`#2AE69B` -> `#0A9B64`, droplet emblem)
+/// - `whiteGold`     -> Glacier Salt Blue (`#2EC5FF` -> `#006EE6`, 4-point star emblem)
+/// - `champagneGold` -> Kyoho Neon Purple (`#BC6CFF` -> `#6A22D9`, double-ring emblem)
 enum TileColor: Int, CaseIterable, Hashable, Equatable {
     case pearlWhite
     case obsidianBlack
@@ -19,13 +25,14 @@ enum TileColor: Int, CaseIterable, Hashable, Equatable {
     case champagneGold
 }
 
-/// Special tile powers generated from 4+/L/T/5+ matches.
+/// Special tile powers generated from matches or Trainer drops.
 enum SpecialType: Hashable, Equatable {
     case none
     case stripedH
     case stripedV
     case bomb
     case magicCore
+    case hyperNova
 
     var isSpecial: Bool {
         self != .none
@@ -33,6 +40,11 @@ enum SpecialType: Hashable, Equatable {
 
     var isStriped: Bool {
         self == .stripedH || self == .stripedV
+    }
+
+    /// True for colorless wild core specials that do not participate in regular 3-in-a-row color matching.
+    var isWildCore: Bool {
+        self == .magicCore || self == .hyperNova
     }
 }
 

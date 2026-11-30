@@ -13,6 +13,7 @@ struct DetonationEvent: Equatable {
         case comboMagicStriped(targetColor: TileColor, transformedPositions: [GridPos])
         case comboMagicBomb(targetColor: TileColor, transformedPositions: [GridPos])
         case comboMagicMagic
+        case hyperNova
     }
 
     let center: GridPos
@@ -75,4 +76,22 @@ struct SwapResult: Equatable {
     let waves: [ResolutionWave]
     /// Indicates the board became a deadlock after cascades settled and was automatically shuffled.
     let didAutoShuffle: Bool
+    /// True when the Trainer's "Force Free Move" swapped two non-matching tiles without consuming a move.
+    let isForcedFreeMove: Bool
+
+    init(
+        isValid: Bool,
+        from: GridPos,
+        to: GridPos,
+        waves: [ResolutionWave],
+        didAutoShuffle: Bool,
+        isForcedFreeMove: Bool = false
+    ) {
+        self.isValid = isValid
+        self.from = from
+        self.to = to
+        self.waves = waves
+        self.didAutoShuffle = didAutoShuffle
+        self.isForcedFreeMove = isForcedFreeMove
+    }
 }

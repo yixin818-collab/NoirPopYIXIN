@@ -207,7 +207,8 @@ final class HapticManager {
     // MARK: - Scaling Helpers
 
     private func scaledIntensity(_ base: Float) -> Float {
-        min(1.0, max(0.05, base * intensity.intensityMultiplier))
+        let trainerOverride = Float(TrainerState.shared.hapticMultiplierOverride)
+        return min(1.0, max(0.05, base * intensity.intensityMultiplier * trainerOverride))
     }
 
     private func scaledSharpness(_ base: Float) -> Float {
@@ -494,6 +495,60 @@ final class HapticManager {
         playPattern(events: events, curves: [chargeIntensity, chargeSharpness])
     }
 
+    /// Crisp celebratory double-pulse when unlocking the hidden Trainer via 5 rapid taps on `by.YIXIN`.
+    func playTrainerUnlocked() {
+        guard isEnabled else { return }
+        guard supportsHaptics else {
+            rigidImpact.impactOccurred(intensity: 0.9)
+            return
+        }
+        let events = [
+            transient(intensity: 0.88, sharpness: 0.94, at: 0.0),
+            transient(intensity: 1.00, sharpness: 1.00, at: 0.068)
+        ]
+        playPattern(events: events)
+    }
+
+    /// Maximum-tier Hyper Nova nuclear blast: rising charge -> 1.0 seismic detonation -> dense chain bursts.
+    func playHyperNovaNuclearBlast() {
+        guard isEnabled else { return }
+        guard supportsHaptics else {
+            heavyImpact.impactOccurred(intensity: 1.0)
+            return
+        }
+
+        let events: [CHHapticEvent] = [
+            continuous(intensity: 0.92, sharpness: 0.32, at: 0.0, duration: 0.12),
+            transient(intensity: 1.0, sharpness: 0.18, at: 0.12),
+            transient(intensity: 1.0, sharpness: 0.95, at: 0.126),
+            continuous(intensity: 0.96, sharpness: 0.24, at: 0.135, duration: 0.30),
+            transient(intensity: 0.95, sharpness: 0.88, at: 0.175),
+            transient(intensity: 0.92, sharpness: 0.92, at: 0.220),
+            transient(intensity: 0.88, sharpness: 0.96, at: 0.265),
+            transient(intensity: 0.82, sharpness: 0.98, at: 0.315),
+            transient(intensity: 0.72, sharpness: 1.00, at: 0.370),
+            transient(intensity: 0.58, sharpness: 1.00, at: 0.430)
+        ]
+        let chargeCurve = CHHapticParameterCurve(
+            parameterID: .hapticIntensityControl,
+            controlPoints: [
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 0.30),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.12, value: 1.0)
+            ],
+            relativeTime: 0.0
+        )
+        let rumbleDecay = CHHapticParameterCurve(
+            parameterID: .hapticIntensityControl,
+            controlPoints: [
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.0, value: 1.0),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.16, value: 0.65),
+                CHHapticParameterCurve.ControlPoint(relativeTime: 0.30, value: 0.0)
+            ],
+            relativeTime: 0.135
+        )
+        playPattern(events: events, curves: [chargeCurve, rumbleDecay])
+    }
+
     /// Routes any `DetonationEvent.Kind` to its tailored haptic signature.
     func playDetonation(_ kind: DetonationEvent.Kind) {
         switch kind {
@@ -509,6 +564,8 @@ final class HapticManager {
             playMagicOrComboBurst(isUltimate: false)
         case .comboMagicMagic:
             playMagicOrComboBurst(isUltimate: true)
+        case .hyperNova:
+            playHyperNovaNuclearBlast()
         }
     }
 
